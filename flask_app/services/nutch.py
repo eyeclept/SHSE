@@ -60,6 +60,29 @@ class _LinkExtractor(HTMLParser):
                 ):
                     self.links.append(value)
 
+
+class _TitleExtractor(HTMLParser):
+    """HTMLParser that captures the text content of the <title> tag."""
+    def __init__(self):
+        super().__init__()
+        self._in_title = False
+        self._parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self._parts.append(data)
+
+    def get_title(self):
+        return " ".join(" ".join(self._parts).split())
+
 # Functions
 def _extract_text(resp, fallback_url):
     """
@@ -81,6 +104,27 @@ def _extract_text(resp, fallback_url):
     extractor.feed(resp.text)
     text = extractor.get_text()
     return text if text.strip() else fallback_url
+
+
+def _extract_title(resp, fallback_url):
+    """
+    Input:
+        resp         - requests.Response, already fetched with status checked
+        fallback_url - str returned when no <title> tag is present or empty
+    Output:
+        str — the page's <title> tag content (whitespace-collapsed), or
+        fallback_url when the body has no title or isn't markup
+    Details:
+        Shares one response body with _extract_text so discovery still fetches
+        each page exactly once.
+    """
+    content_type = resp.headers.get("Content-Type", "")
+    if "html" not in content_type and "xml" not in content_type:
+        return fallback_url
+    extractor = _TitleExtractor()
+    extractor.feed(resp.text)
+    title = extractor.get_title()
+    return title if title.strip() else fallback_url
 
 
 def _fetch_page_text(url, tls_verify=True, timeout=10):
@@ -106,32 +150,50 @@ def _fetch_page_text(url, tls_verify=True, timeout=10):
         return url
 
 
-def _discover_urls(seed_url, tls_verify=True, max_depth=2, max_urls=500, timeout=10, with_text=False):
+def _discover_urls(seed_url, tls_verify=True, max_depth=2, max_urls=500, timeout=10,
+                    with_text=False, resume_queue=None):
     """
     Input:
-        seed_url  - str, starting URL
-        tls_verify - bool, SSL verification
-        max_depth  - int, how many link-hops to follow (0 = seed page only)
-        max_urls   - int, cap on total URLs returned
-        timeout    - int, per-request timeout in seconds
-        with_text  - bool, when True return (url, text) tuples carrying the text
-                     extracted from the page already fetched during discovery,
-                     so callers need not fetch each page a second time
+        seed_url     - str, starting URL (still used for base-host validation
+                       and as the fallback queue when resume_queue is None)
+        tls_verify   - bool, SSL verification
+        max_depth    - int, how many link-hops to follow (0 = seed page only)
+        max_urls     - int, cap on total URLs returned
+        timeout      - int, per-request timeout in seconds
+        with_text    - bool, when True return (url, title, text) tuples
+                       carrying the title and text extracted from the page
+                       already fetched during discovery, so callers need not
+                       fetch each page a second time
+        resume_queue - optional list[(url, depth)] to seed the BFS queue with
+                       instead of starting fresh at [(seed_url, 0)] — lets an
+                       incremental crawl continue from a previous run's
+                       leftover frontier. An explicit [] means "nothing left
+                       to discover" and the call returns immediately.
     Output:
-        list[str] when with_text is False (URLs in BFS order, seed first);
-        list[(str, str)] of (url, extracted_text) when with_text is True
+        with_text=False: list[str] (URLs in BFS order)
+        with_text=True: (pages, leftover_queue) where pages is
+            list[(str, str, str)] of (url, title, extracted_text) — title
+            falls back to url when the page has no <title> tag — and
+            leftover_queue is list[(str, int)] of (url, depth) pairs still
+            unvisited when max_urls was hit (empty once BFS is exhausted).
+            Pass leftover_queue back in as resume_queue on the next call to
+            continue discovery without re-fetching already-processed pages.
     Details:
-        BFS from seed_url staying on the same host. Follows redirects
+        BFS staying on the same host as seed_url. Follows redirects
         transparently (the final URL after redirect is recorded). Links are
         only extracted from HTML responses; CSS/JS/images are recorded but
         not followed. Fragment identifiers and off-host hrefs are ignored.
         Falls back to [seed_url] on any network error fetching the seed.
+        `visited` is scoped to a single call, not persisted — an occasional
+        re-fetch of a URL from an older run is harmless since index_document
+        is an idempotent upsert, and not persisting it keeps frontier_state
+        from growing unboundedly across runs.
     """
     parsed_seed = urllib.parse.urlparse(seed_url)
     base_host = parsed_seed.netloc
 
     visited = set()
-    queue = deque([(seed_url, 0)])
+    queue = deque(resume_queue) if resume_queue is not None else deque([(seed_url, 0)])
     result = []
 
     while queue and len(result) < max_urls:
@@ -156,8 +218,8 @@ def _discover_urls(seed_url, tls_verify=True, max_depth=2, max_urls=500, timeout
 
         content_type = resp.headers.get("Content-Type", "")
         if with_text:
-            # Reuse the response we just fetched to extract text — no second GET.
-            result.append((final_url, _extract_text(resp, final_url)))
+            # Reuse the response we just fetched — no second GET for title or text.
+            result.append((final_url, _extract_title(resp, final_url), _extract_text(resp, final_url)))
         else:
             result.append(final_url)
 
@@ -174,6 +236,8 @@ def _discover_urls(seed_url, tls_verify=True, max_depth=2, max_urls=500, timeout
                 ):
                     queue.append((abs_url, depth + 1))
 
+    if with_text:
+        return result, list(queue)
     return result
 
 

@@ -14,7 +14,10 @@ import os
 import subprocess
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 # Globals
 # Resolve the repo root from this file's location so the compose tests work from
@@ -109,6 +112,119 @@ def test_mcp_server_lists_search_lab_tool():
     assert "search_lab" in names
 
 
+# ── Real HTTP/ASGI transport ──────────────────────────────────────────────
+#
+# The tests above call _mcp.call_tool()/_run_bm25() directly, in-process —
+# they never route a request through the mounted ASGI app the way a real MCP
+# client does, so they cannot catch bugs in how the app is wired together
+# (e.g. a sub-app lifespan never starting its session manager, or the mount
+# path not matching what's documented). This test drives the actual `app`
+# object through httpx's ASGITransport, exercising the full streamable-HTTP
+# protocol stack: lifespan startup, session negotiation, and the documented
+# endpoint path.
+
+def test_search_lab_via_real_asgi_transport():
+    """
+    Input: search_lab called through the real mounted ASGI app (mcp_server.main.app)
+           via the actual streamable-HTTP client/session protocol, at the
+           documented endpoint path (http://<host>/mcp); /health also checked
+           in the same lifespan scope (see note below)
+    Output: search_lab returns the mocked chunk; no transport-level error;
+            /health reports 200 {"status": "ok"}
+    Details:
+        Regression test for the lifespan-wiring and mount-path bugs the
+        in-process tests above cannot see. Manually drives the app's lifespan
+        (ASGITransport does not start lifespan on its own) the same way a
+        real ASGI server does at boot.
+
+        The /health assertion lives in this test, not a standalone one,
+        because FastMCP's StreamableHTTPSessionManager.run() may only be
+        entered once per process ("can only be called once per instance") —
+        a second independent `async with mcp_app.router.lifespan_context(...)`
+        elsewhere in this module would collide with this one. The negative
+        case (test_health_reports_error_when_mcp_lifespan_not_wired below)
+        doesn't hit this, since it monkeypatches the lifespan to a no-op
+        instead of using the real singleton.
+    """
+    from mcp_server.main import app as mcp_app
+
+    mock_hits = [_make_hit("Alpha", "http://a.test", "Alpha body text.")]
+
+    async def _run():
+        with patch("flask_app.services.opensearch.bm25_search", return_value=mock_hits):
+            async with mcp_app.router.lifespan_context(mcp_app):
+                http_client = httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=mcp_app),
+                    # A non-default port is required: the MCP server's
+                    # DNS-rebinding protection only allows Host headers
+                    # matching "localhost:<port>", and httpx omits the port
+                    # entirely for the default :80.
+                    base_url="http://localhost:8123",
+                    follow_redirects=True,
+                )
+                async with http_client, streamable_http_client(
+                    "http://localhost:8123/mcp", http_client=http_client,
+                ) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        await session.initialize()
+                        result = await session.call_tool("search_lab", {"query": "test"})
+                        texts = [item.text for item in result.content]
+
+                    health_response = await http_client.get("/health")
+                    return texts, health_response
+
+    texts, health_response = asyncio.run(_run())
+    assert any("Alpha" in t for t in texts)
+    assert health_response.status_code == 200
+    assert health_response.json()["status"] == "ok"
+
+
+# ── /health as a real regression detector ─────────────────────────────────
+#
+# The original /health handler was `return {"status": "ok"}` unconditionally
+# — it proved the process was up but nothing about the mounted MCP transport,
+# which is exactly how MCP-001 (lifespan never wired, every real tool call
+# 500ing) shipped without the container healthcheck ever noticing. /health
+# now performs a real (lightweight — no OpenSearch/search_lab involved)
+# session handshake against the mounted app. The "ok" case is asserted
+# above (inside test_search_lab_via_real_asgi_transport's lifespan scope —
+# see that test's docstring for why); this test proves the other side: it
+# actually reports failure when the wiring is broken.
+
+def test_health_reports_error_when_mcp_lifespan_not_wired():
+    """
+    Input: GET /health with the outer app's lifespan monkeypatched to a
+           no-op — simulating the exact MCP-001 regression (the mounted
+           sub-app's session manager never starts) without needing to edit
+           source
+    Output: 503 {"status": "error"}, not the old unconditional "ok"
+    """
+    import mcp_server.main as mcp_main
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _noop_lifespan(app):
+        yield
+
+    original = mcp_main._web.router.lifespan_context
+    mcp_main._web.router.lifespan_context = _noop_lifespan
+    try:
+        async def _run():
+            async with mcp_main.app.router.lifespan_context(mcp_main.app):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=mcp_main.app),
+                    base_url="http://localhost:8123",
+                ) as client:
+                    return await client.get("/health")
+
+        response = asyncio.run(_run())
+    finally:
+        mcp_main._web.router.lifespan_context = original
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "error"
+
+
 # ── Optional docker-compose service ──────────────────────────────────────
 
 def test_compose_config_valid_without_mcp_profile():
@@ -132,6 +248,39 @@ def test_compose_config_valid_with_mcp_profile():
     """
     result = subprocess.run(
         ["docker", "compose", "-f", "docker-compose.yml", "--profile", "mcp",
+         "config", "--services"],
+        capture_output=True, text=True, cwd=_PROJECT_ROOT,
+    )
+    assert result.returncode == 0, result.stderr
+    services = result.stdout.splitlines()
+    assert "mcp_server" in services
+
+
+def test_app_vm_compose_config_valid_without_mcp_profile():
+    """
+    Input: docker compose -f docker-compose.app.yml config (no --profile mcp)
+    Output: exits 0; mcp_server absent from default services
+    Details:
+        docker-compose.app.yml is the actual App VM deployment file (see
+        Assist/vm_layout.md) — separate from the single-host docker-compose.yml
+        covered above. mcp_server must stay opt-in there too.
+    """
+    result = subprocess.run(
+        ["docker", "compose", "-f", "docker-compose.app.yml", "config", "--services"],
+        capture_output=True, text=True, cwd=_PROJECT_ROOT,
+    )
+    assert result.returncode == 0, result.stderr
+    services = result.stdout.splitlines()
+    assert "mcp_server" not in services
+
+
+def test_app_vm_compose_config_valid_with_mcp_profile():
+    """
+    Input: docker compose -f docker-compose.app.yml --profile mcp config
+    Output: exits 0; mcp_server present in service list
+    """
+    result = subprocess.run(
+        ["docker", "compose", "-f", "docker-compose.app.yml", "--profile", "mcp",
          "config", "--services"],
         capture_output=True, text=True, cwd=_PROJECT_ROOT,
     )

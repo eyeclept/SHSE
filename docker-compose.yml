@@ -226,7 +226,7 @@ services:
     container_name: mcp_server
     restart: unless-stopped
     profiles: ["mcp"]
-    command: [".venv/bin/uvicorn", "mcp_server.main:app", "--host", "0.0.0.0", "--port", "8765"]
+    command: ["uvicorn", "mcp_server.main:app", "--host", "0.0.0.0", "--port", "8765"]
     env_file: .env
     environment:
       - OPENSEARCH_HOST=opensearch

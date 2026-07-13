@@ -43,6 +43,12 @@ class CrawlerTarget(db.Model):
     crawl_depth = db.Column(db.Integer, default=2)  # BFS max_depth for service/network targets
     schedule_yaml = db.Column(db.Text)
     yaml_source = db.Column(db.Text)
+    # JSON list of [url, depth] pairs — the BFS frontier left over after the
+    # last crawl hit max_urls (discovered but not yet fetched). Lets
+    # crawl_incremental resume discovery from where the last run stopped
+    # instead of restarting from the seed. NULL until a crawl populates it;
+    # an explicit "[]" means the last run exhausted all reachable pages.
+    frontier_state = db.Column(db.Text)
 
     crawl_jobs = db.relationship("CrawlJob", backref="target", lazy=True)
 

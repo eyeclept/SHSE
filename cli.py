@@ -189,6 +189,32 @@ def cmd_crawl(args):
             sys.exit(1)
 
 
+def cmd_crawl_incremental(args):
+    """
+    Input: args.nickname — target nickname to crawl incrementally
+    Output: prints dispatched Celery task ID
+    Details:
+        Looks up the target and dispatches crawl_incremental.delay(). Resumes
+        BFS discovery from the target's saved frontier (new pages only) rather
+        than re-walking pages already indexed; does not remove stale pages.
+        Use 'reindex' instead when you need to catch content changes/removals
+        on already-indexed pages.
+    """
+    _load_env()
+    app, db = _get_app()
+    with app.app_context():
+        target = _lookup_target(db.session, args.nickname)
+        from celery_worker.tasks.crawl import crawl_incremental
+        try:
+            result = crawl_incremental.delay(target.id)
+            print(f"dispatched incremental crawl for '{args.nickname}' (target {target.id})")
+            print(f"task id: {result.id}")
+        except Exception as exc:
+            logger.warning("Task dispatch failed — Redis unreachable: %s", exc, exc_info=True)
+            print("error: task queue unavailable — is Redis running?", file=sys.stderr)
+            sys.exit(1)
+
+
 def cmd_crawl_all(_args):
     """
     Input: parsed args (unused)
@@ -575,6 +601,12 @@ def _build_parser():
 
     sub.add_parser("crawl-all", help="crawl all targets")
 
+    ci = sub.add_parser(
+        "crawl-incremental",
+        help="resume BFS discovery from the saved frontier (new pages only, no stale removal)",
+    )
+    ci.add_argument("nickname", metavar="NICKNAME")
+
     ri = sub.add_parser("reindex", help="delete and re-crawl a single target by nickname")
     ri.add_argument("nickname", metavar="NICKNAME")
 
@@ -628,7 +660,8 @@ _DISPATCH = {
     "stats":          cmd_stats,
     "list-targets":   cmd_list_targets,
     "upload-config":  cmd_upload_config,
-    "crawl":          cmd_crawl,
+    "crawl":              cmd_crawl,
+    "crawl-incremental":  cmd_crawl_incremental,
     "crawl-all":      cmd_crawl_all,
     "reindex":        cmd_reindex,
     "reindex-all":    cmd_reindex_all,

@@ -148,7 +148,7 @@ def test_crawl_target_creates_crawl_job(db_session, service_target):
 
     os_client = MagicMock()
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=[("http://test.local/", "sample page text")]), \
+    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([("http://test.local/", "Sample Title", "sample page text")], [])), \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale"):
         job_id = _crawl_target_impl(
@@ -195,13 +195,106 @@ def test_crawl_target_fails_when_no_urls_discovered(db_session, service_target):
     from flask_app.models.crawl_job import CrawlJob
     from celery_worker.tasks.crawl import _crawl_target_impl
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=[]), \
+    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([], [])), \
          pytest.raises(RuntimeError, match="no reachable URLs"):
         _crawl_target_impl(service_target.id, db_session)
 
     job = db_session.query(CrawlJob).filter_by(target_id=service_target.id).first()
     assert job.status == "failure"
     assert "no reachable URLs" in (job.message or "")
+
+
+# ── incremental crawl ────────────────────────────────────────────────────────
+
+def test_crawl_incremental_resumes_from_saved_frontier(db_session, service_target):
+    """
+    Input: target.frontier_state pre-populated with a leftover queue
+    Output: _discover_urls is called with resume_queue=that frontier, not None
+    """
+    from celery_worker.tasks.crawl import _crawl_target_impl
+    import json
+
+    service_target.frontier_state = json.dumps([["http://svc.lab/next", 1]])
+    db_session.commit()
+
+    with patch("celery_worker.tasks.crawl._discover_urls",
+               return_value=([("http://svc.lab/next", "Next Page", "next page text")], [])) as discover_mock, \
+         patch("celery_worker.tasks.crawl.index_document"), \
+         patch("celery_worker.tasks.crawl.delete_stale") as stale_mock:
+        _crawl_target_impl(service_target.id, db_session, incremental=True)
+
+    _, kwargs = discover_mock.call_args
+    assert kwargs["resume_queue"] == [("http://svc.lab/next", 1)]
+    # Incremental never removes stale docs — it only touched a slice of pages.
+    stale_mock.assert_not_called()
+
+
+def test_crawl_incremental_persists_new_frontier(db_session, service_target):
+    """
+    Output: after a run, target.frontier_state reflects the new leftover queue
+    """
+    from celery_worker.tasks.crawl import _crawl_target_impl
+    import json
+
+    with patch("celery_worker.tasks.crawl._discover_urls",
+               return_value=([("http://svc.lab/", "Home", "home text")],
+                             [("http://svc.lab/deep", 5)])), \
+         patch("celery_worker.tasks.crawl.index_document"), \
+         patch("celery_worker.tasks.crawl.delete_stale"):
+        _crawl_target_impl(service_target.id, db_session, incremental=True)
+
+    db_session.refresh(service_target)
+    assert json.loads(service_target.frontier_state) == [["http://svc.lab/deep", 5]]
+
+
+def test_crawl_incremental_noop_when_frontier_exhausted(db_session, service_target):
+    """
+    Input: target.frontier_state == "[]" (previous run discovered everything)
+    Output: job succeeds without calling _discover_urls at all
+    """
+    from flask_app.models.crawl_job import CrawlJob
+    from celery_worker.tasks.crawl import _crawl_target_impl
+    import json
+
+    service_target.frontier_state = json.dumps([])
+    db_session.commit()
+
+    with patch("celery_worker.tasks.crawl._discover_urls") as discover_mock, \
+         patch("celery_worker.tasks.crawl.delete_stale") as stale_mock:
+        job_id = _crawl_target_impl(service_target.id, db_session, incremental=True)
+
+    discover_mock.assert_not_called()
+    stale_mock.assert_not_called()
+    job = db_session.get(CrawlJob, job_id)
+    assert job.status == "success"
+
+
+def test_crawl_incremental_rejects_non_bfs_target_types(db_session, oai_target):
+    """
+    Input: target_type='oai-pmh' (no BFS frontier concept)
+    Output: ValueError before any CrawlJob is created
+    """
+    from flask_app.models.crawl_job import CrawlJob
+    from celery_worker.tasks.crawl import _crawl_target_impl
+
+    with pytest.raises(ValueError, match="incremental crawl is not supported"):
+        _crawl_target_impl(oai_target.id, db_session, incremental=True)
+
+    assert db_session.query(CrawlJob).filter_by(target_id=oai_target.id).count() == 0
+
+
+def test_crawl_incremental_task_dispatches_with_incremental_flag(db_session, service_target):
+    """
+    Input: crawl_incremental Celery task called with an injected db_session
+    Output: delegates to _crawl_target_impl(..., incremental=True)
+    """
+    from celery_worker.tasks.crawl import crawl_incremental
+
+    with patch("celery_worker.tasks.crawl._crawl_target_impl") as impl_mock:
+        impl_mock.return_value = 1
+        crawl_incremental(service_target.id, db_session)
+
+    impl_mock.assert_called_once_with(service_target.id, db_session, None, None, incremental=True)
 
 
 def test_crawl_all_dispatches_one_per_target(db_session):
@@ -252,7 +345,7 @@ def test_reindex_target_crawls_without_pre_wipe(db_session, service_target):
 
     os_client = MagicMock()
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=[("http://test.local/", "sample page text")]), \
+    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([("http://test.local/", "Sample Title", "sample page text")], [])), \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale") as stale_mock, \
          patch("flask_app.services.opensearch.delete_by_nickname") as del_mock:
@@ -643,7 +736,7 @@ def test_crawl_job_lifecycle(db_session, service_target):
 
     os_client = MagicMock()
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=[("http://test.local/", "sample page text")]), \
+    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([("http://test.local/", "Sample Title", "sample page text")], [])), \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale"):
         job_id = _crawl_target_impl(service_target.id, db_session, None, os_client)

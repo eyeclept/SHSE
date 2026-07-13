@@ -34,7 +34,15 @@ chunk has the format:
 
 **Transport:** streamable HTTP at `http://<host>:<port>/mcp` (MCP 1.x standard).
 
-**Health endpoint:** `GET http://<host>:<port>/health` — returns `{"status": "ok"}`.
+**Health endpoint:** `GET http://<host>:<port>/health` — performs a real (lightweight)
+MCP session handshake against the mounted `/mcp` transport and returns
+`{"status": "ok"}` (200) if it succeeds, `{"status": "error"}` (503) if it
+doesn't. This deliberately does **not** call `search_lab` or touch OpenSearch
+— `search_lab` returns `[]` rather than raising when OpenSearch is down, so a
+tool call couldn't distinguish "down" from "no results" anyway. What it does
+verify is that the mounted MCP sub-app's transport is actually answering
+requests (catches the class of bug where the mount/lifespan wiring is broken
+and every real tool call fails, even though the bare process is up).
 
 ---
 

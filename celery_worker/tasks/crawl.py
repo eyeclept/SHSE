@@ -10,6 +10,7 @@ Description:
     scheduled_crawl is the Celery Beat entry point (dispatches by nickname).
 """
 # Imports
+import json
 from datetime import datetime
 
 from celery.utils.log import get_task_logger
@@ -29,13 +30,16 @@ _OAI_NS = {
 }
 
 
-def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None):
+def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None,
+                        incremental=False):
     """
     Input:
         target_id     - int, CrawlerTarget primary key
         db_session    - SQLAlchemy session
         nutch_session - optional requests.Session for Nutch (injectable for tests)
         os_client     - optional OpenSearch client (injectable for tests)
+        incremental   - bool, see _nutch_crawl. Only valid for target_type in
+                        ("service", "network") — raises otherwise.
     Output:
         int — CrawlJob id of the created job
     Details:
@@ -48,9 +52,15 @@ def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None
     target = db_session.get(CrawlerTarget, target_id)
     if target is None:
         raise ValueError(f"CrawlerTarget {target_id} not found")
+    if incremental and target.target_type not in ("service", "network"):
+        raise ValueError(
+            f"incremental crawl is not supported for target_type={target.target_type!r} "
+            f"(target {target_id}) — only 'service'/'network' targets have a BFS frontier"
+        )
 
     job = CrawlJob(
         target_id=target_id,
+        kind="crawl_incremental" if incremental else "crawl",
         status="started",
         started_at=datetime.utcnow(),
     )
@@ -69,7 +79,8 @@ def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None
 
     try:
         if target.target_type in ("service", "network"):
-            _nutch_crawl(target, nutch_session, os_client, job=job, db_session=db_session)
+            _nutch_crawl(target, nutch_session, os_client, job=job, db_session=db_session,
+                         incremental=incremental)
         elif target.target_type == "oai-pmh":
             _harvest_oai_impl(target, os_client)
         elif target.target_type == "feed":
@@ -104,7 +115,8 @@ def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None
     return job.id
 
 
-def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_session=None):
+def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_session=None,
+                  incremental=False):
     """
     Input:
         target        - CrawlerTarget ORM object (type service or network)
@@ -112,13 +124,25 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
         os_client     - optional OpenSearch client
         job           - optional CrawlJob ORM row; updated with progress %
         db_session    - optional SQLAlchemy session; required when job is set
+                        or when incremental=True (frontier_state is persisted
+                        onto target and needs a commit)
+        incremental   - bool. False (default): restart BFS from the seed URL
+                        (the "check for updates" path) and call delete_stale
+                        at the end, since every reachable page was re-visited.
+                        True: resume from target.frontier_state's leftover
+                        queue instead of the seed (or start at the seed if no
+                        frontier is saved yet), and skip delete_stale — this
+                        run only touches a slice of the known pages, so
+                        anything not re-visited is NOT necessarily gone.
     Output: None
     Details:
-        BFS-crawls the target starting from the seed URL, discovers all
-        same-host pages up to max_depth=2, fetches each page's text, and
-        indexes it to OpenSearch. Nutch is not used for URL discovery;
-        _discover_urls handles link extraction directly so no Nutch PARSE
-        step is required.
+        BFS-crawls the target, discovers same-host pages up to max_depth,
+        fetches each page's text, and indexes it to OpenSearch. Nutch is not
+        used for URL discovery; _discover_urls handles link extraction
+        directly so no Nutch PARSE step is required.
+        Both modes persist the leftover (discovered-but-unfetched) frontier
+        onto target.frontier_state so a later incremental run can continue
+        discovery from wherever this run's max_urls budget cut off.
         Progress is written to job.progress (0-90%) as pages are indexed;
         the final 100% is set by _crawl_target_impl on success.
     """
@@ -137,12 +161,24 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
     if not seed_url:
         return
 
+    resume_queue = None
+    if incremental:
+        if target.frontier_state is not None:
+            resume_queue = [tuple(item) for item in json.loads(target.frontier_state)]
+        if resume_queue == []:
+            logger.info(
+                "_nutch_crawl: target '%s' has an empty frontier — "
+                "already fully discovered, nothing new to crawl", nickname,
+            )
+            return
+
     depth = target.crawl_depth if target.crawl_depth is not None else Config.NUTCH_DEFAULT_DEPTH
     # with_text=True: each page is fetched once during discovery and its text is
     # returned alongside the URL, so we don't fetch every page a second time here.
-    pages = _discover_urls(
+    pages, leftover_queue = _discover_urls(
         seed_url, tls_verify=tls_ok, max_depth=depth,
         max_urls=Config.NUTCH_MAX_URLS, with_text=True,
+        resume_queue=resume_queue,
     )
     if not pages:
         raise RuntimeError(
@@ -155,14 +191,14 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
     documents_indexed = 0
     total_urls = len(pages)
     last_progress = -1
-    for i, (url, page_text) in enumerate(pages):
+    for i, (url, title, page_text) in enumerate(pages):
         if not page_text or page_text == url:
             logger.warning("_nutch_crawl: skipping %s — no text extracted", url)
         else:
             index_document(
                 url=url,
                 port=target.port or 80,
-                title=url,
+                title=title,
                 crawled_at=datetime.utcnow().isoformat(),
                 service_nickname=nickname,
                 content_type="text/html",
@@ -187,7 +223,12 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
         )
     logger.info("_nutch_crawl: indexed %d document(s) for target '%s'", documents_indexed, nickname)
 
-    delete_stale(nickname, run_start, client=os_client)
+    target.frontier_state = json.dumps(leftover_queue)
+    if db_session is not None:
+        db_session.commit()
+
+    if not incremental:
+        delete_stale(nickname, run_start, client=os_client)
 
 
 def _oai_fetch(base_url, endpoint, resumption_token=None):
@@ -454,6 +495,35 @@ def crawl_target(target_id, _db_session=None, _nutch_session=None, _os_client=No
     app, db = _build_app_context()
     with app.app_context():
         return _crawl_target_impl(target_id, db.session, _nutch_session, _os_client)
+
+
+@celery.task(autoretry_for=(Exception,), max_retries=3, default_retry_delay=30)
+def crawl_incremental(target_id, _db_session=None, _nutch_session=None, _os_client=None):
+    """
+    Input:
+        target_id      - int, CrawlerTarget primary key (must be service/network)
+        _db_session    - injectable SQLAlchemy session (tests only)
+        _nutch_session - injectable requests.Session for Nutch (tests only)
+        _os_client     - injectable OpenSearch client (tests only)
+    Output: int — CrawlJob id
+    Details:
+        Resumes BFS discovery from target.frontier_state (the leftover queue
+        from the last crawl/incremental run) instead of restarting at the
+        seed URL, so each call reaches further into the target's link graph
+        rather than re-walking the same pages. Does not call delete_stale —
+        this run only touches a slice of the known pages, so anything not
+        re-visited is not necessarily gone (use crawl_target/reindex_target
+        for that "check for updates + removals" pass). A no-op (job succeeds
+        immediately) once frontier_state is an empty list, meaning the target
+        has been fully discovered.
+    """
+    if _db_session is not None:
+        return _crawl_target_impl(target_id, _db_session, _nutch_session, _os_client,
+                                   incremental=True)
+    app, db = _build_app_context()
+    with app.app_context():
+        return _crawl_target_impl(target_id, db.session, _nutch_session, _os_client,
+                                   incremental=True)
 
 
 @celery.task

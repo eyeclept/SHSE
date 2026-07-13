@@ -60,6 +60,13 @@ def test_detect_none_calculator():
     assert detect_translate_query("2 + 2") is None
 
 
+def test_detect_none_what_is_in_non_language():
+    # Regression: "what is X in Y" previously matched any Y, misrouting plain
+    # factual questions ("recorded history" is not a language) into translation.
+    assert detect_translate_query("what is the shortest war in recorded history") is None
+    assert detect_translate_query("what is the boiling point in Celsius") is None
+
+
 def test_detect_translate_with_phrase():
     result = detect_translate_query("translate good morning to German")
     assert result is not None

@@ -38,6 +38,25 @@ _RE_WHAT_IS_IN = re.compile(
     re.IGNORECASE,
 )
 
+# "what is X in Y" also matches plain factual questions ("what is the boiling
+# point in Celsius", "what is the shortest war in recorded history") where Y
+# isn't a language. Requiring Y to be a recognized language name prevents
+# those from being misrouted into a translation call.
+_KNOWN_LANGUAGES = frozenset({
+    "spanish", "french", "german", "italian", "portuguese", "dutch", "greek",
+    "russian", "polish", "swedish", "norwegian", "danish", "finnish", "icelandic",
+    "turkish", "romanian", "hungarian", "czech", "slovak", "ukrainian", "bulgarian",
+    "serbian", "croatian", "bosnian", "slovenian", "japanese", "chinese",
+    "mandarin", "cantonese", "korean", "vietnamese", "thai", "hindi", "urdu",
+    "bengali", "punjabi", "tamil", "telugu", "marathi", "gujarati", "arabic",
+    "hebrew", "persian", "farsi", "swahili", "amharic", "hausa", "yoruba",
+    "igbo", "zulu", "afrikaans", "indonesian", "malay", "tagalog", "filipino",
+    "latin", "esperanto", "gaelic", "irish", "welsh", "catalan", "basque",
+    "albanian", "estonian", "latvian", "lithuanian", "georgian", "armenian",
+    "azerbaijani", "kazakh", "uzbek", "mongolian", "burmese", "khmer", "lao",
+    "nepali", "sinhala", "somali", "english",
+})
+
 
 # Functions
 def detect_translate_query(q: str) -> Optional[dict]:
@@ -54,7 +73,7 @@ def detect_translate_query(q: str) -> Optional[dict]:
         if m:
             text = m.group(1).strip().strip("\"'")
             lang = m.group(2).strip().rstrip("?.")
-            if text and lang:
+            if text and lang and lang.lower() in _KNOWN_LANGUAGES:
                 return {"text": text, "target_lang": lang}
     return None
 

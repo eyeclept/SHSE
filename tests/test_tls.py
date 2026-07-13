@@ -136,7 +136,7 @@ def test_nutch_crawl_propagates_tls_verify_to_discovery(app):
         tls_verify=False,
     )
 
-    fake_pages = [("https://internal.lab/page", "page text")]
+    fake_pages = ([("https://internal.lab/page", "Page Title", "page text")], [])
 
     with patch("celery_worker.tasks.crawl._discover_urls",
                return_value=fake_pages) as discover_mock, \
