@@ -43,6 +43,13 @@ EMBEDDING_DIM = 768
 # pool on every call.
 _client = None
 _client_lock = threading.Lock()
+
+# Set once create_index() has confirmed the index exists with the correct
+# settings applied, so repeated calls within the same process (every crawl job
+# funnels through create_index()) skip the redundant put_settings PUT. Reset
+# per-process only — a fresh process re-verifies once, same as _client above.
+_index_settings_verified = False
+_index_settings_lock = threading.Lock()
 _enc = tiktoken.get_encoding("cl100k_base")
 _SAFE_EMBED_TOKENS = 1600  # conservative guard under nomic-embed-text's 2048-token limit
 
@@ -143,20 +150,32 @@ def create_index(client=None):
     Details:
         Creates the shse_pages index with full knn_vector schema. If the index
         already exists the call is a no-op and the existing index is returned.
+        The index is never deleted by this app (wipe_index() only clears
+        documents), so once this process has confirmed max_result_window is
+        applied, it skips re-applying it on every subsequent call — every
+        crawl/incremental/reindex job funnels through _crawl_target_impl,
+        which calls this on every single run.
     """
+    global _index_settings_verified
     if client is None:
         client = get_client()
 
     if client.indices.exists(index=INDEX_NAME):
-        # Apply max_result_window even to pre-existing indexes — it's a dynamic
-        # setting so no rebuild is required.
-        client.indices.put_settings(
-            index=INDEX_NAME,
-            body={"index": {"max_result_window": 100000}},
-        )
+        if not _index_settings_verified:
+            with _index_settings_lock:
+                if not _index_settings_verified:
+                    # Apply max_result_window even to pre-existing indexes — it's a
+                    # dynamic setting so no rebuild is required.
+                    client.indices.put_settings(
+                        index=INDEX_NAME,
+                        body={"index": {"max_result_window": 100000}},
+                    )
+                    _index_settings_verified = True
         return {"acknowledged": True, "index": INDEX_NAME, "already_exists": True}
 
-    return client.indices.create(index=INDEX_NAME, body=INDEX_BODY)
+    resp = client.indices.create(index=INDEX_NAME, body=INDEX_BODY)
+    _index_settings_verified = True
+    return resp
 
 
 def _append_safe_chunks(word_list, out):
@@ -337,12 +356,16 @@ def bm25_search(query, k=10, client=None):
         Runs a multi_match best_fields query across `text` and `title` (title
         boosted 2x) with fuzziness=AUTO for typo tolerance. prefix_length=1
         prevents fuzzing the leading character to avoid overly broad matches.
+        `collapse` on `url` returns at most one (the top-scoring) chunk per
+        page — a long page is indexed as many chunks sharing one url, and
+        without this every matching chunk would appear as its own result.
     """
     if client is None:
         client = get_client()
 
     body = {
         "size": k,
+        "collapse": {"field": "url"},
         "query": {
             "bool": {
                 "should": [

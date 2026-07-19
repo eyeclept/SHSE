@@ -9,6 +9,7 @@ Description:
     Used by both the HTML search route and the JSON API endpoint.
 """
 # Imports
+import hashlib
 import logging
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -35,12 +36,29 @@ def _base_bm25_body(query_clause, page, page_size, highlight_tags, sort):
     Details:
         Shared scaffold for bm25_body and bm25_body_with_dorks. Callers construct
         the query_clause (including any filter_services wrapping) before calling this.
+
+        `collapse` on `url` returns at most one (the top-scoring) chunk per
+        page — a long page is indexed as many chunks sharing one url, and
+        without this every matching chunk would appear as its own result
+        (e.g. one popular page filling several slots on a results page).
+
+        `collapse` only changes which top-level hits are returned; OpenSearch
+        still computes `hits.total` and aggregation bucket doc_counts over
+        the pre-collapse (per-chunk) match set. The top-level `distinct_urls`
+        cardinality aggregation gives the real, post-collapse count for
+        `execute_bm25` to report instead of `hits.total` — see its use there.
+        The same problem applies to `by_service`'s bucket counts (they'd
+        count chunks per service, not distinct pages, and could even exceed
+        the corrected top-level total for a heavily-chunked service) — the
+        nested `distinct_urls` cardinality sub-aggregation gives each
+        bucket's real distinct-page count for the same reason.
     """
     pre_tag, post_tag = highlight_tags or ("", "")
     body = {
         "from": (page - 1) * page_size,
         "size": page_size,
         "query": query_clause,
+        "collapse": {"field": "url"},
         "highlight": {
             "fields": {"text": {}, "title": {}},
             "pre_tags": [pre_tag],
@@ -49,7 +67,11 @@ def _base_bm25_body(query_clause, page, page_size, highlight_tags, sort):
             "fragment_size": 180,
         },
         "aggs": {
-            "by_service": {"terms": {"field": "service_nickname", "size": 20}},
+            "by_service": {
+                "terms": {"field": "service_nickname", "size": 20},
+                "aggs": {"distinct_urls": {"cardinality": {"field": "url"}}},
+            },
+            "distinct_urls": {"cardinality": {"field": "url"}},
         },
     }
     if sort == "date_desc":
@@ -216,7 +238,7 @@ def execute_bm25(search_q, page, page_size=_PAGE_SIZE, *,
     Output:
         tuple (took_ms, total, page_count, hits, sources)
             took_ms    - int, milliseconds reported by OpenSearch
-            total      - int, total matching documents
+            total      - int, distinct matching pages (post-collapse)
             page_count - int, number of pages
             hits       - list of raw OpenSearch hit dicts
             sources    - list of {name, n} service facet dicts
@@ -234,11 +256,25 @@ def execute_bm25(search_q, page, page_size=_PAGE_SIZE, *,
     )
     resp = os_client.search(index=_INDEX_NAME, body=body)
     took_ms = resp.get("took", 0)
-    total = resp["hits"]["total"]["value"]
+    # hits.total counts raw per-chunk matches, not the collapsed (distinct
+    # url) result set _base_bm25_body's `collapse` actually returns — the
+    # distinct_urls cardinality agg gives the count that matches what
+    # pagination will show. Falls back to the raw count when the agg is
+    # absent (e.g. older/minimal test mocks) rather than crashing.
+    total = resp.get("aggregations", {}).get("distinct_urls", {}).get("value")
+    if total is None:
+        total = resp["hits"]["total"]["value"]
     page_count = max(1, math.ceil(total / page_size))
     hits = resp["hits"]["hits"]
     buckets = resp.get("aggregations", {}).get("by_service", {}).get("buckets", [])
-    sources = [{"name": b["key"], "n": b["doc_count"]} for b in buckets]
+    # Same pre-/post-collapse mismatch as `total` above: doc_count is the raw
+    # per-chunk count for that service, not the distinct-page count. Prefer
+    # the nested distinct_urls cardinality sub-agg; fall back to doc_count
+    # when it's absent (older/minimal test mocks) rather than crashing.
+    sources = [
+        {"name": b["key"], "n": b.get("distinct_urls", {}).get("value", b["doc_count"])}
+        for b in buckets
+    ]
     return took_ms, total, page_count, hits, sources
 
 
@@ -344,6 +380,30 @@ def get_vector_hits(q, os_client=None, llm_session=None):
         })
 
     return hits, True
+
+
+def get_vector_hits_cached(q, os_client=None, llm_session=None):
+    """
+    Input:  same as get_vector_hits
+    Output: same as get_vector_hits — (hits, embedding_available)
+    Details:
+        Read-through cache around get_vector_hits, keyed by q. Exists because
+        /api/semantic/vector and /api/semantic/summary both fire on page load
+        (HTMX hx-trigger="load") and, uncached, each independently pay for the
+        embedding call and k-NN search for the same query. Uses
+        services.cache.cached_json, which is bypassed under Flask TESTING, so
+        route tests that patch get_vector_hits directly are unaffected.
+    """
+    from flask_app.services.cache import cached_json
+
+    key = f"shse:search:vector_hits:{hashlib.sha256(q.encode()).hexdigest()[:16]}"
+
+    def _compute():
+        hits, embedding_up = get_vector_hits(q, os_client=os_client, llm_session=llm_session)
+        return {"hits": hits, "embedding_up": embedding_up}
+
+    result = cached_json(key, 3600, _compute)
+    return result["hits"], result["embedding_up"]
 
 
 def _build_ai_summary(vector_hits, q, llm_session=None, os_client=None, preprocessed_q=None):

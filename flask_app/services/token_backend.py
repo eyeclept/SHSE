@@ -16,9 +16,17 @@ import hmac as _hmac
 import logging
 import os
 import secrets
+import threading
 
 # Globals
 logger = logging.getLogger(__name__)
+
+# Process-wide cache for the local HMAC signing key, mirroring
+# services/cache.py's get_redis() lazy-singleton-with-lock pattern. The key never
+# rotates at runtime today (rotation is VaultTransitBackend's job, not implemented
+# yet), so once read it is valid for the life of the process — no TTL needed.
+_local_hmac_key = None
+_local_hmac_key_lock = threading.Lock()
 
 
 # Functions
@@ -60,8 +68,10 @@ class LocalBackend(TokenBackend):
     Details:
         The HMAC key is stored in SystemSetting under "api.hmac_key".
         If the key is absent it is generated with secrets.token_urlsafe(32)
-        and persisted immediately.  The key is cached in _key after the first
-        read to avoid repeated DB round-trips within a request.
+        and persisted immediately.  The key is cached process-wide (module-level
+        _local_hmac_key, not per-instance — get_backend() returns a fresh
+        LocalBackend() every call) after the first read, so it costs at most one
+        DB round-trip per process instead of one per call.
     """
 
     def _get_key(self) -> bytes:
@@ -69,20 +79,30 @@ class LocalBackend(TokenBackend):
         Input:  None
         Output: HMAC signing key as bytes
         Details:
-            Reads "api.hmac_key" from SystemSetting.  Auto-generates and stores
-            a new key with secrets.token_urlsafe(32) if the row is absent.
+            Returns the process-wide cached key if already read this process.
+            Otherwise reads "api.hmac_key" from SystemSetting (auto-generating and
+            storing a new key with secrets.token_urlsafe(32) if the row is absent),
+            caches it in _local_hmac_key, and returns it. Thread-safe via
+            double-checked locking, same pattern as services/cache.py's get_redis().
         """
+        global _local_hmac_key
+        if _local_hmac_key is not None:
+            return _local_hmac_key
+
         from flask_app import db
         from flask_app.models.system_setting import SystemSetting
 
-        row = db.session.get(SystemSetting, "api.hmac_key")
-        if row is None or not row.value:
-            new_key = secrets.token_urlsafe(32)
-            row = SystemSetting(key="api.hmac_key", value=new_key)
-            db.session.add(row)
-            db.session.commit()
-            logger.info("token_backend: generated new api.hmac_key")
-        return row.value.encode()
+        with _local_hmac_key_lock:
+            if _local_hmac_key is None:
+                row = db.session.get(SystemSetting, "api.hmac_key")
+                if row is None or not row.value:
+                    new_key = secrets.token_urlsafe(32)
+                    row = SystemSetting(key="api.hmac_key", value=new_key)
+                    db.session.add(row)
+                    db.session.commit()
+                    logger.info("token_backend: generated new api.hmac_key")
+                _local_hmac_key = row.value.encode()
+        return _local_hmac_key
 
     def hmac(self, raw_token: str) -> str:
         """

@@ -83,6 +83,47 @@ class _TitleExtractor(HTMLParser):
     def get_title(self):
         return " ".join(" ".join(self._parts).split())
 
+
+class _TextTitleExtractor(HTMLParser):
+    """
+    Combines _TextExtractor and _TitleExtractor's logic in one HTMLParser pass,
+    so a page body is parsed once instead of twice when a caller needs both
+    the visible text and the <title> tag.
+    """
+    def __init__(self):
+        super().__init__()
+        self._skip = False
+        self._skip_tags = {"script", "style", "nav", "header", "footer", "noscript"}
+        self._text_parts = []
+        self._in_title = False
+        self._title_parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._skip_tags:
+            self._skip = True
+        if tag == "title":
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag in self._skip_tags:
+            self._skip = False
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self._title_parts.append(data)
+        if not self._skip:
+            stripped = data.strip()
+            if stripped:
+                self._text_parts.append(stripped)
+
+    def get_text(self):
+        return " ".join(self._text_parts)
+
+    def get_title(self):
+        return " ".join(" ".join(self._title_parts).split())
+
 # Functions
 def _extract_text(resp, fallback_url):
     """
@@ -218,8 +259,18 @@ def _discover_urls(seed_url, tls_verify=True, max_depth=2, max_urls=500, timeout
 
         content_type = resp.headers.get("Content-Type", "")
         if with_text:
-            # Reuse the response we just fetched — no second GET for title or text.
-            result.append((final_url, _extract_title(resp, final_url), _extract_text(resp, final_url)))
+            # Reuse the response we just fetched — no second GET for title or text —
+            # and parse the body once via _TextTitleExtractor instead of running
+            # _extract_text and _extract_title as two separate parser passes.
+            if "html" in content_type or "xml" in content_type:
+                extractor = _TextTitleExtractor()
+                extractor.feed(resp.text)
+                text = extractor.get_text().strip() or final_url
+                title = extractor.get_title().strip() or final_url
+            else:
+                text = final_url
+                title = final_url
+            result.append((final_url, title, text))
         else:
             result.append(final_url)
 

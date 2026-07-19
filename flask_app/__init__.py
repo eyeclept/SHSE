@@ -105,8 +105,7 @@ def load_user_from_request(request):
     try:
         from flask_app.models.api_token import ApiToken
         from flask_app.models.system_setting import SystemSetting
-        enabled = db.session.get(SystemSetting, "api.enabled")
-        if enabled and enabled.value == "0":
+        if SystemSetting.get_cached_value("api.enabled") == "0":
             return None
         raw_token = auth[7:]   # strip "Bearer "
         token = ApiToken.verify(raw_token)

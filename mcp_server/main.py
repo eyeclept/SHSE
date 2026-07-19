@@ -20,6 +20,7 @@ Description:
         MCP_RESULT_K  — number of chunks to return (default 10)
 """
 # Imports
+import asyncio
 import logging
 import os
 
@@ -81,7 +82,7 @@ def _run_bm25(query: str, k: int, client=None) -> list[str]:
 
 
 @_mcp.tool()
-def search_lab(query: str) -> list[str]:
+async def search_lab(query: str) -> list[str]:
     """
     Input: query — plain-text search query
     Output: list of text chunks from the SHSE homelab index
@@ -89,9 +90,13 @@ def search_lab(query: str) -> list[str]:
         Runs a BM25 multi-field search (title + text) across the index.
         Returns up to MCP_RESULT_K chunks formatted as 'title\\nurl\\ntext'.
         Returns an empty list when OpenSearch is unreachable (silent fallback).
+        _run_bm25 makes a blocking (requests-based) OpenSearch call; offload
+        it to a thread so it doesn't stall the ASGI server's single event
+        loop — otherwise every concurrent search_lab call and /health poll
+        queues behind whichever OpenSearch query is currently in flight.
     """
     k = int(os.environ.get("MCP_RESULT_K", _DEFAULT_K))
-    return _run_bm25(query, k)
+    return await asyncio.to_thread(_run_bm25, query, k)
 
 
 @_web.get("/health")

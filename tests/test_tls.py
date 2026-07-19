@@ -174,11 +174,10 @@ def test_tls_warning_banner_shown_when_target_has_verify_false(app, admin_client
                return_value={s: {"status": "up", "latency_ms": 1, "message": None}
                              for s in ("opensearch", "nutch", "llm_api", "redis", "mariadb")}), \
          patch("flask_app.services.opensearch.get_client") as mock_os:
-        mock_os.return_value.count.return_value = {"count": 0}
-        mock_os.return_value.search.side_effect = [
-            {"aggregations": {"svc": {"value": 0}, "vectorized": {"doc_count": 0}}},
-            {"hits": {"hits": []}},
-        ]
+        mock_os.return_value.search.return_value = {
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+            "aggregations": {"svc": {"value": 0}, "vectorized": {"doc_count": 0}},
+        }
         r = admin_client.get("/admin/")
 
     assert r.status_code == 200
@@ -206,11 +205,10 @@ def test_tls_warning_banner_absent_when_all_targets_verify(app, admin_client):
                return_value={s: {"status": "up", "latency_ms": 1, "message": None}
                              for s in ("opensearch", "nutch", "llm_api", "redis", "mariadb")}), \
          patch("flask_app.services.opensearch.get_client") as mock_os:
-        mock_os.return_value.count.return_value = {"count": 0}
-        mock_os.return_value.search.side_effect = [
-            {"aggregations": {"svc": {"value": 0}, "vectorized": {"doc_count": 0}}},
-            {"hits": {"hits": []}},
-        ]
+        mock_os.return_value.search.return_value = {
+            "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+            "aggregations": {"svc": {"value": 0}, "vectorized": {"doc_count": 0}},
+        }
         r = admin_client.get("/admin/")
 
     assert r.status_code == 200

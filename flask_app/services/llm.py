@@ -53,39 +53,55 @@ _DEFAULT_SUMMARY_TEMPLATE = (
 
 
 # Functions
+_LLM_SETTINGS_CACHE_KEY = "shse:llm:settings"
+_LLM_SETTINGS_TTL = 30
+
+
 def _get_llm_settings(db_session=None):
     """
     Input:  db_session — optional SQLAlchemy session (injectable for tests)
     Output: dict with gen_model, embed_model, summary_template
     Details:
         Reads from system_settings table; falls back to env-var values when
-        the DB is unreachable or the key is absent.  Called at query time so
-        admin changes take effect on the next request without a restart.
+        the DB is unreachable or the key is absent. Cached via
+        services.cache.cached_json for _LLM_SETTINGS_TTL seconds — a single
+        search request can call this up to three times (rewrite_query,
+        generate_summary, generate_keywords), so an uncached read meant up to
+        three identical DB round trips per request. Bypassed under Flask
+        TESTING, so a db_session injected for tests still hits the mock
+        directly. Short TTL keeps admin changes taking effect within seconds.
     """
-    try:
-        from flask_app import db
-        from flask_app.models.system_setting import SystemSetting
-        session = db_session or db.session
+    def _read():
+        try:
+            from flask_app import db
+            from flask_app.models.system_setting import SystemSetting
+            session = db_session or db.session
 
-        keys = ("llm.gen_model", "llm.embed_model", "llm.rewrite_model", "llm.summary_template")
-        vals = {
-            row.key: row.value
-            for row in session.query(SystemSetting).filter(SystemSetting.key.in_(keys))
-        }
-        return {
-            "gen_model":        vals.get("llm.gen_model")        or _LLM_GEN_MODEL,
-            "embed_model":      vals.get("llm.embed_model")      or _LLM_EMBED_MODEL,
-            "rewrite_model":    vals.get("llm.rewrite_model")    or _LLM_REWRITE_MODEL,
-            "summary_template": vals.get("llm.summary_template") or _DEFAULT_SUMMARY_TEMPLATE,
-        }
-    except Exception:
-        logger.warning("_get_llm_settings: DB read failed, using env-var defaults", exc_info=True)
-        return {
-            "gen_model":        _LLM_GEN_MODEL,
-            "embed_model":      _LLM_EMBED_MODEL,
-            "rewrite_model":    _LLM_REWRITE_MODEL,
-            "summary_template": _DEFAULT_SUMMARY_TEMPLATE,
-        }
+            keys = ("llm.gen_model", "llm.embed_model", "llm.rewrite_model", "llm.summary_template")
+            vals = {
+                row.key: row.value
+                for row in session.query(SystemSetting).filter(SystemSetting.key.in_(keys))
+            }
+            return {
+                "gen_model":        vals.get("llm.gen_model")        or _LLM_GEN_MODEL,
+                "embed_model":      vals.get("llm.embed_model")      or _LLM_EMBED_MODEL,
+                "rewrite_model":    vals.get("llm.rewrite_model")    or _LLM_REWRITE_MODEL,
+                "summary_template": vals.get("llm.summary_template") or _DEFAULT_SUMMARY_TEMPLATE,
+            }
+        except Exception:
+            logger.warning("_get_llm_settings: DB read failed, using env-var defaults", exc_info=True)
+            return {
+                "gen_model":        _LLM_GEN_MODEL,
+                "embed_model":      _LLM_EMBED_MODEL,
+                "rewrite_model":    _LLM_REWRITE_MODEL,
+                "summary_template": _DEFAULT_SUMMARY_TEMPLATE,
+            }
+
+    if db_session is not None:
+        return _read()
+
+    from flask_app.services.cache import cached_json
+    return cached_json(_LLM_SETTINGS_CACHE_KEY, _LLM_SETTINGS_TTL, _read)
 
 
 def is_llm_available(session=None):

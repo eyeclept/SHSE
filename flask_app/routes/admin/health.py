@@ -39,21 +39,24 @@ def _get_index_stats(client=None):
     def _compute():
         try:
             c = client or get_client()
-            count = c.count(index=_INDEX_NAME).get("count", 0)
-            agg_resp = c.search(index=_INDEX_NAME, body={
-                "size": 0,
+            # Count, aggregations, and the most-recent document are all
+            # returned by one search request (aggs scope over every matching
+            # doc regardless of `size`) instead of three separate round trips.
+            resp = c.search(index=_INDEX_NAME, body={
+                "size": 1,
+                "track_total_hits": True,
+                "sort": [{"crawled_at": "desc"}],
+                "_source": ["crawled_at"],
                 "aggs": {
                     "svc": {"cardinality": {"field": "service_nickname"}},
                     "vectorized": {"filter": {"term": {"vectorized": True}}},
                 },
             })
-            aggs = agg_resp.get("aggregations", {})
+            count = resp["hits"]["total"]["value"]
+            aggs = resp.get("aggregations", {})
             svc_count = aggs.get("svc", {}).get("value", 0)
             vec_count = aggs.get("vectorized", {}).get("doc_count", 0)
-            last = c.search(index=_INDEX_NAME, body={
-                "size": 1, "sort": [{"crawled_at": "desc"}], "_source": ["crawled_at"],
-            })
-            hits = last["hits"]["hits"]
+            hits = resp["hits"]["hits"]
             last_crawl = hits[0]["_source"].get("crawled_at", "")[:19] if hits else "—"
             pct = int(vec_count / count * 100) if count > 0 else 0
             return {

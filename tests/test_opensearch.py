@@ -43,6 +43,21 @@ def mock_client():
     return MagicMock()
 
 
+@pytest.fixture(autouse=True)
+def _reset_index_settings_verified(monkeypatch):
+    """
+    Input: monkeypatch fixture
+    Output: None
+    Details:
+        create_index() caches "settings verified" on a module-level flag so
+        repeated calls within a process skip a redundant put_settings PUT.
+        Reset it before every test in this module so tests don't leak that
+        cached state into each other.
+    """
+    import flask_app.services.opensearch as _os_mod
+    monkeypatch.setattr(_os_mod, "_index_settings_verified", False)
+
+
 def test_index_created(mock_client):
     """
     Input: mock_client fixture
@@ -80,7 +95,27 @@ def test_index_already_exists_is_noop(mock_client):
 
     mock_client.indices.create.assert_not_called()
     assert resp["acknowledged"] is True
-    assert resp.get("already_exists") is True
+
+
+def test_index_already_exists_applies_settings_once_per_process(mock_client):
+    """
+    Input: mock_client fixture
+    Output: None
+    Details:
+        Regression test for efficiency finding #3 (03-crawl-indexing-pipeline):
+        put_settings was previously issued on every create_index() call, even
+        though the index is never deleted by this app and the setting never
+        changes. First call (index exists) applies it once; a second call
+        within the same process must not repeat the PUT.
+    """
+    mock_client.indices.exists.return_value = True
+
+    create_index(client=mock_client)
+    create_index(client=mock_client)
+
+    mock_client.indices.put_settings.assert_called_once_with(
+        index=INDEX_NAME, body={"index": {"max_result_window": 100000}},
+    )
 
 
 def test_index_schema_fields():
@@ -142,6 +177,7 @@ def test_bm25(mock_client):
     assert mmq["prefix_length"] == 1
     assert mmq["type"] == "best_fields"
     assert results == fake_hits
+    assert body["collapse"] == {"field": "url"}
 
 
 def test_bm25_returns_empty_on_no_hits(mock_client):

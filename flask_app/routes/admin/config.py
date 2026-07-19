@@ -141,9 +141,19 @@ def crawler_config():
 
     from flask_app.models.system_setting import SystemSetting
 
+    _setting_keys = (
+        "llm.ai_summary_enabled", "llm.embed_model",
+        "llm.gen_model", "llm.rewrite_model",
+    )
+    _settings_by_key = {
+        row.key: row.value
+        for row in db.session.query(SystemSetting)
+        .filter(SystemSetting.key.in_(_setting_keys))
+        .all()
+    }
+
     def _setting(key, default):
-        row = db.session.get(SystemSetting, key)
-        return row.value if row else default
+        return _settings_by_key.get(key, default)
 
     ai_summary_enabled = _setting("llm.ai_summary_enabled", "1") != "0"
 

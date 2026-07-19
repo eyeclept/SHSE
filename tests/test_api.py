@@ -342,6 +342,74 @@ def test_search_shows_bm25_warning_when_llm_unavailable(client):
     assert data["ai_summary"] is None
 
 
+def test_search_runs_bm25_and_semantic_concurrently(client):
+    """
+    Input: GET /api/search?q=animal — BM25 and semantic_results each wait
+           (bounded) for the other leg's start signal before returning
+    Output: 200, search_error is None, both fake legs' return values present
+    Details:
+        Each fake leg records that it started, then blocks up to 2s for the
+        OTHER leg's start signal. This only resolves quickly if both legs
+        are in flight at the same time. If search() reverted to running
+        them sequentially, the second leg to run would time out waiting for
+        a start signal the first leg never had a chance to send — but that
+        timeout raises inside _run_bm25's own try/except (which exists to
+        catch real OpenSearch failures), so it would silently degrade to a
+        search_error rather than a 500. Assert search_error is None (only
+        true when neither fake leg's wait timed out) rather than just
+        status_code, so a regression to sequential execution is caught.
+    """
+    import threading
+
+    bm25_started = threading.Event()
+    semantic_started = threading.Event()
+
+    def fake_execute_bm25(*args, **kwargs):
+        bm25_started.set()
+        if not semantic_started.wait(timeout=2):
+            raise AssertionError("semantic leg did not start concurrently with BM25")
+        return 5, 0, 1, [], []
+
+    def fake_semantic_results(q):
+        semantic_started.set()
+        if not bm25_started.wait(timeout=2):
+            raise AssertionError("BM25 leg did not start concurrently with semantic")
+        return [], None, False, []
+
+    with patch("flask_app.routes.api.get_client") as mock_gc, \
+         patch("flask_app.routes.api.execute_bm25", side_effect=fake_execute_bm25), \
+         patch("flask_app.routes.api.semantic_results", side_effect=fake_semantic_results):
+        mock_gc.return_value = MagicMock()
+        r = client.get("/api/search?q=animal")
+
+    assert r.status_code == 200
+    data = r.get_json()
+    assert data["search_error"] is None
+    assert data["took_ms"] == 5
+
+
+def test_semantic_summary_reads_admin_setting_via_cache(client):
+    """
+    Input: GET /api/semantic/summary?q=test with is_llm_available True
+    Output: SystemSetting.get_cached_value called with "llm.ai_summary_enabled"
+            instead of a raw db.session.get()
+    Details:
+        Regression guard for the Set 11 efficiency fix — semantic_summary()
+        must go through the same 30s-TTL cache _require_auth() already uses
+        for api.enabled, not a per-request MariaDB round trip.
+    """
+    from flask_app.models.system_setting import SystemSetting
+
+    with patch("flask_app.services.llm.is_llm_available", return_value=True), \
+         patch.object(SystemSetting, "get_cached_value", return_value="1") as mock_cached, \
+         patch("flask_app.services.search.get_vector_hits_cached", return_value=([], True)), \
+         patch("flask_app.services.search._build_ai_summary", return_value=None):
+        r = client.get("/api/semantic/summary?q=test")
+
+    assert r.status_code == 200
+    mock_cached.assert_any_call("llm.ai_summary_enabled")
+
+
 def test_admin_check_returns_200_for_admin(api_app, client):
     """
     Input: GET /api/admin-check as authenticated admin

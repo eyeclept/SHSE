@@ -14,12 +14,25 @@ from datetime import datetime
 import tiktoken
 from celery.utils.log import get_task_logger
 from celery_worker.app import celery
+from celery_worker.tasks.utils import _build_app_context
 
 # Globals
 _INDEX_NAME = "shse_pages"
 _enc = tiktoken.get_encoding("cl100k_base")
 _SAFE_EMBED_TOKENS = 1600
 logger = get_task_logger(__name__)
+
+
+def _exceeds_safe_tokens(text):
+    """
+    Input:  text - str to check
+    Output: bool, True when text tokenizes to more than _SAFE_EMBED_TOKENS
+    Details:
+        Shared token-count check used by both _embed_text (per-doc splitting
+        decision) and _embed_page (page-level batch-vs-individual partition),
+        so the two call sites agree on what counts as oversized.
+    """
+    return len(_enc.encode(text)) > _SAFE_EMBED_TOKENS
 
 
 def _embed_text(text, llm_session):
@@ -40,10 +53,10 @@ def _embed_text(text, llm_session):
     """
     from flask_app.services.llm import get_embedding, get_embeddings_batch
 
-    tokens = _enc.encode(text)
-    if len(tokens) <= _SAFE_EMBED_TOKENS:
+    if not _exceeds_safe_tokens(text):
         return get_embedding(text, session=llm_session)
 
+    tokens = _enc.encode(text)
     # Estimate safe word count per sub-chunk from the actual token density
     words = text.split()
     tokens_per_word = len(tokens) / max(1, len(words))
@@ -72,6 +85,45 @@ def _embed_text(text, llm_session):
 
     dim = len(vecs[0])
     return [sum(v[j] for v in vecs) / len(vecs) for j in range(dim)]
+
+
+def _embed_page(hits, llm_session):
+    """
+    Input:
+        hits        - list of OpenSearch hit dicts for one page, each with
+                      an "_id" and "_source.text"
+        llm_session - optional requests.Session for LLM API (injectable for tests)
+    Output:
+        dict {doc_id: embedding or None}, one entry per hit
+    Details:
+        Oversized docs (exceed _SAFE_EMBED_TOKENS) go through _embed_text
+        individually, unchanged — that path already sub-chunks and batches
+        internally. Normal-sized docs, the common case, are embedded together
+        in a single get_embeddings_batch() call instead of one HTTP round trip
+        per document, mirroring the same batching this loop already does on
+        the OpenSearch write side (one client.bulk() per page instead of one
+        update per doc). Falls back to per-doc get_embedding() for the
+        normal-sized group if the batch request fails or returns a mismatched
+        shape.
+    """
+    from flask_app.services.llm import get_embedding, get_embeddings_batch
+
+    normal, oversized = [], []
+    for hit in hits:
+        doc_id = hit["_id"]
+        text = hit.get("_source", {}).get("text", "")
+        (oversized if _exceeds_safe_tokens(text) else normal).append((doc_id, text))
+
+    embeddings = {doc_id: _embed_text(text, llm_session) for doc_id, text in oversized}
+
+    if normal:
+        vecs = get_embeddings_batch([text for _, text in normal], session=llm_session)
+        if vecs is None:
+            vecs = [get_embedding(text, session=llm_session) for _, text in normal]
+        for (doc_id, _), vec in zip(normal, vecs):
+            embeddings[doc_id] = vec
+
+    return embeddings
 
 
 def _vectorize_pending_impl(os_client=None, llm_session=None, page_size=100):
@@ -110,14 +162,17 @@ def _vectorize_pending_impl(os_client=None, llm_session=None, page_size=100):
             break
         search_after = hits[-1]["sort"]
 
-        # Embed every doc in the page, then write the whole page in one bulk
-        # request instead of one update round-trip per document.
+        # Embed every doc in the page in as few HTTP round trips as possible
+        # (_embed_page batches the normal-sized docs into one call), then
+        # write the whole page in one bulk request instead of one update
+        # round-trip per document.
+        attempted_count += len(hits)
+        embeddings = _embed_page(hits, llm_session)
+
         bulk_body = []
         for hit in hits:
-            attempted_count += 1
             doc_id = hit["_id"]
-            text = hit.get("_source", {}).get("text", "")
-            embedding = _embed_text(text, llm_session)
+            embedding = embeddings.get(doc_id)
             if embedding is None:
                 continue
             bulk_body.append({"update": {"_index": _INDEX_NAME, "_id": doc_id}})
@@ -168,10 +223,9 @@ def vectorize_pending(_os_client=None, _llm_session=None, _page_size=100, _db_se
         )
         return vectorized
 
-    from flask_app import create_app, db as _db
     from flask_app.models.crawl_job import CrawlJob
 
-    app = create_app()
+    app, _db = _build_app_context()
     with app.app_context():
         # Run the work first, then record a CrawlJob only when there is something
         # to report. An empty no-op run (nothing pending) creates no row — those

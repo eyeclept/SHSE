@@ -23,6 +23,7 @@ Description:
 import hashlib
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from flask import Blueprint, abort, jsonify, render_template, request, session
 from flask_login import current_user, login_user
@@ -92,8 +93,7 @@ def _require_auth():
     from flask_app.models.system_setting import SystemSetting
 
     try:
-        enabled_row = db.session.get(SystemSetting, "api.enabled")
-        if enabled_row and enabled_row.value == "0":
+        if SystemSetting.get_cached_value("api.enabled") == "0":
             abort(503, description="API disabled")
     except Exception as _exc:
         from werkzeug.exceptions import HTTPException
@@ -158,6 +158,47 @@ def _log_v1(method, path):
                 getattr(current_user, "id", "anon"))
 
 
+def _run_bm25(search_q, page):
+    """
+    Input:  search_q - str, preprocessed query to run through OpenSearch
+            page      - int, 1-indexed page number
+    Output: tuple (result_rows, total, took_ms, page_count, sources, error_message)
+            error_message is str(exc) on failure, else None
+    Details:
+        Runs on a worker thread alongside semantic_results() (see search()),
+        so it must stay Flask-context-free — only calls get_client()/
+        execute_bm25(), neither of which touches current_user/request/db.session.
+        Logs its own exception here since the calling thread has no active
+        exception context by the time the future is awaited.
+    """
+    result_rows = []
+    try:
+        client = get_client()
+        took_ms, total, page_count, hits, sources = execute_bm25(
+            search_q, page=page, page_size=_PAGE_SIZE, client=client,
+        )
+        for h in hits:
+            src = h.get("_source", {})
+            hl = h.get("highlight", {})
+            frags = hl.get("title", []) + hl.get("text", [src.get("text", "")[:300]])
+            snippet = " … ".join(frags[:3])
+            result_rows.append({
+                "id": h["_id"],
+                "title": src.get("title") or src.get("url", ""),
+                "url": src.get("url", ""),
+                "service": src.get("service_nickname", ""),
+                "port": src.get("port", 80),
+                "crawled_at": (src.get("crawled_at") or "")[:19],
+                "content_type": src.get("content_type", ""),
+                "snippet": snippet,
+                "vectorized": bool(src.get("vectorized", False)),
+            })
+        return result_rows, total, took_ms, page_count, sources, None
+    except Exception as _exc:
+        logger.exception("BM25 search failed on API endpoint: %s", _exc)
+        return [], 0, 0, 1, [], str(_exc)
+
+
 # ── Browser / HTMX endpoints  (/api/*) ───────────────────────────────────────
 
 @api_bp.route("/search")
@@ -192,38 +233,22 @@ def search():
     show_bm25_warning = False
 
     if q:
-        client = None
-        try:
-            # One client per request, threaded into BM25 and the semantic legs.
-            client = get_client()
-            took_ms, total, page_count, hits, sources = execute_bm25(
-                search_q, page=page, page_size=_PAGE_SIZE, client=client,
-            )
-            for h in hits:
-                src = h.get("_source", {})
-                hl = h.get("highlight", {})
-                frags = hl.get("title", []) + hl.get("text", [src.get("text", "")[:300]])
-                snippet = " … ".join(frags[:3])
-                result_rows.append({
-                    "id": h["_id"],
-                    "title": src.get("title") or src.get("url", ""),
-                    "url": src.get("url", ""),
-                    "service": src.get("service_nickname", ""),
-                    "port": src.get("port", 80),
-                    "crawled_at": (src.get("crawled_at") or "")[:19],
-                    "content_type": src.get("content_type", ""),
-                    "snippet": snippet,
-                    "vectorized": bool(src.get("vectorized", False)),
-                })
+        # BM25 and semantic search are independent of each other (neither's
+        # output feeds the other), so run them concurrently — mirrors the
+        # ThreadPoolExecutor pattern semantic_results() already uses
+        # internally for its own two independent legs.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            bm25_future = pool.submit(_run_bm25, search_q, page)
+            semantic_future = pool.submit(semantic_results, search_q)
 
-        except Exception as _exc:
-            logger.exception("BM25 search failed on API endpoint: %s", _exc)
+            result_rows, total, took_ms, page_count, sources, bm25_error = bm25_future.result()
+            vector_hits, ai_summary, show_bm25_warning, _chips = semantic_future.result()
+
+        if bm25_error is not None:
             if getattr(current_user, "role", "") == "admin":
-                search_error = str(_exc)
+                search_error = bm25_error
             else:
                 search_error = "A search error occurred."
-
-        vector_hits, ai_summary, show_bm25_warning, _chips = semantic_results(search_q)
 
     return jsonify({
         "q":               q,
@@ -286,8 +311,8 @@ def semantic_vector():
     cached = _cache_get("vector", q)
     if cached:
         return cached
-    from flask_app.services.search import get_vector_hits
-    vector_hits, embedding_up = get_vector_hits(q)
+    from flask_app.services.search import get_vector_hits_cached
+    vector_hits, embedding_up = get_vector_hits_cached(q)
     html = render_template("_semantic_vector.html", vector_hits=vector_hits,
                            show_bm25_warning=not embedding_up)
     _cache_set("vector", q, html)
@@ -308,8 +333,7 @@ def semantic_summary():
         return ""
     try:
         from flask_app.models.system_setting import SystemSetting
-        row = db.session.get(SystemSetting, "llm.ai_summary_enabled")
-        if row is not None and row.value == "0":
+        if SystemSetting.get_cached_value("llm.ai_summary_enabled") == "0":
             return ""
     except Exception:
         logger.warning("semantic_summary: could not read admin setting", exc_info=True)
@@ -321,9 +345,9 @@ def semantic_summary():
     cached = _cache_get("summary", q)
     if cached:
         return cached
-    from flask_app.services.search import get_vector_hits, _build_ai_summary
+    from flask_app.services.search import get_vector_hits_cached, _build_ai_summary
     preprocessed_q, _, _ = preprocess_query(q)
-    vector_hits, _ = get_vector_hits(q)
+    vector_hits, _ = get_vector_hits_cached(q)
     ai_summary = _build_ai_summary(vector_hits, q, preprocessed_q=preprocessed_q)
     html = render_template("_semantic_summary.html", ai_summary=ai_summary)
     _cache_set("summary", q, html)

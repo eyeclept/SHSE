@@ -12,6 +12,7 @@ Description:
 import asyncio
 import os
 import subprocess
+import time
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -86,6 +87,38 @@ def test_run_bm25_formats_chunks_correctly():
     assert "Doc Title" in chunks[0]
     assert "http://host/page" in chunks[0]
     assert "Main paragraph text." in chunks[0]
+
+
+def test_search_lab_does_not_block_event_loop():
+    """
+    Input: _run_bm25 patched to block synchronously for 0.3s (time.sleep);
+           run search_lab concurrently with a coroutine that ticks every
+           20ms for 0.3s
+    Output: total wall time is close to max(0.3, 0.3) ~= 0.3s, not their sum
+            ~= 0.6s — proving the blocking OpenSearch call runs off the
+            event loop thread (via asyncio.to_thread) instead of blocking it
+    """
+    from mcp_server.main import _mcp
+
+    def _slow_bm25(query, k):
+        time.sleep(0.3)
+        return ["result"]
+
+    async def _tick():
+        for _ in range(15):
+            await asyncio.sleep(0.02)
+
+    async def _run():
+        with patch("mcp_server.main._run_bm25", side_effect=_slow_bm25):
+            start = time.monotonic()
+            await asyncio.gather(
+                _mcp.call_tool("search_lab", {"query": "test"}),
+                _tick(),
+            )
+            return time.monotonic() - start
+
+    elapsed = asyncio.run(_run())
+    assert elapsed < 0.5
 
 
 # ── Server starts and responds ────────────────────────────────────────────

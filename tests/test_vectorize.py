@@ -38,7 +38,8 @@ def test_vectorize_pending_uses_one_bulk_per_page():
 
     with patch("flask_app.services.opensearch.get_unvectorized",
                side_effect=[page1, []]), \
-         patch("celery_worker.tasks.vectorize._embed_text", return_value=[0.1] * 768):
+         patch("celery_worker.tasks.vectorize._embed_page",
+               return_value={"d1": [0.1] * 768, "d2": [0.1] * 768}):
         vectorized, attempted = vectorize._vectorize_pending_impl(os_client=mock_client)
 
     assert attempted == 2
@@ -65,7 +66,7 @@ def test_vectorize_pending_skips_bulk_when_embedding_unavailable():
 
     with patch("flask_app.services.opensearch.get_unvectorized",
                side_effect=[page1, []]), \
-         patch("celery_worker.tasks.vectorize._embed_text", return_value=None):
+         patch("celery_worker.tasks.vectorize._embed_page", return_value={"d1": None}):
         vectorized, attempted = vectorize._vectorize_pending_impl(os_client=mock_client)
 
     assert attempted == 1
@@ -94,12 +95,86 @@ def test_vectorize_pending_counts_only_successful_bulk_items():
 
     with patch("flask_app.services.opensearch.get_unvectorized",
                side_effect=[page1, []]), \
-         patch("celery_worker.tasks.vectorize._embed_text", return_value=[0.1] * 768):
+         patch("celery_worker.tasks.vectorize._embed_page",
+               return_value={"d1": [0.1] * 768, "d2": [0.1] * 768}):
         vectorized, attempted = vectorize._vectorize_pending_impl(os_client=mock_client)
 
     assert attempted == 2
     assert vectorized == 1
     assert mock_client.bulk.call_count == 1
+
+
+def test_embed_page_batches_normal_sized_docs():
+    """
+    Input: a page of two normal-sized docs
+    Output: a single get_embeddings_batch() call carrying both texts;
+            get_embedding is never called
+    Details:
+        Regression test for efficiency finding #10 (the per-page loop
+        embedded one document at a time via get_embedding despite
+        get_embeddings_batch already existing for exactly this).
+    """
+    from celery_worker.tasks import vectorize
+
+    hits = [
+        {"_id": "d1", "_source": {"text": "alpha"}},
+        {"_id": "d2", "_source": {"text": "beta"}},
+    ]
+
+    with patch("flask_app.services.llm.get_embeddings_batch",
+               return_value=[[0.1] * 768, [0.2] * 768]) as mock_batch, \
+         patch("flask_app.services.llm.get_embedding") as mock_single:
+        embeddings = vectorize._embed_page(hits, llm_session=None)
+
+    mock_batch.assert_called_once_with(["alpha", "beta"], session=None)
+    mock_single.assert_not_called()
+    assert embeddings == {"d1": [0.1] * 768, "d2": [0.2] * 768}
+
+
+def test_embed_page_falls_back_to_per_doc_on_batch_failure():
+    """
+    Input: a page of two normal-sized docs, get_embeddings_batch returns None
+    Output: get_embedding is called once per doc as a fallback
+    """
+    from celery_worker.tasks import vectorize
+
+    hits = [
+        {"_id": "d1", "_source": {"text": "alpha"}},
+        {"_id": "d2", "_source": {"text": "beta"}},
+    ]
+
+    with patch("flask_app.services.llm.get_embeddings_batch", return_value=None), \
+         patch("flask_app.services.llm.get_embedding",
+               side_effect=[[0.1] * 768, [0.2] * 768]) as mock_single:
+        embeddings = vectorize._embed_page(hits, llm_session=None)
+
+    assert mock_single.call_count == 2
+    assert embeddings == {"d1": [0.1] * 768, "d2": [0.2] * 768}
+
+
+def test_embed_page_routes_oversized_doc_through_embed_text():
+    """
+    Input: one oversized doc (exceeds _SAFE_EMBED_TOKENS) and one normal doc
+    Output: the oversized doc goes through _embed_text individually; the
+            normal doc goes through the batch path
+    """
+    from celery_worker.tasks import vectorize
+
+    big_text = "word " * 5000  # comfortably exceeds _SAFE_EMBED_TOKENS
+    hits = [
+        {"_id": "big", "_source": {"text": big_text}},
+        {"_id": "small", "_source": {"text": "alpha"}},
+    ]
+
+    with patch("celery_worker.tasks.vectorize._embed_text",
+               return_value=[0.9] * 768) as mock_embed_text, \
+         patch("flask_app.services.llm.get_embeddings_batch",
+               return_value=[[0.1] * 768]) as mock_batch:
+        embeddings = vectorize._embed_page(hits, llm_session=None)
+
+    mock_embed_text.assert_called_once_with(big_text, None)
+    mock_batch.assert_called_once_with(["alpha"], session=None)
+    assert embeddings == {"big": [0.9] * 768, "small": [0.1] * 768}
 
 
 if __name__ == "__main__":
@@ -135,13 +210,12 @@ def test_vectorize_pending_creates_no_job_row_when_nothing_pending(monkeypatch):
         with a "No documents pending" row. The task is dispatched after every
         crawl, so most runs are no-ops.
     """
-    import flask_app
     from flask_app import db
     from flask_app.models.crawl_job import CrawlJob
-    from celery_worker.tasks import vectorize
+    from celery_worker.tasks import utils, vectorize
 
     app = _sqlite_vectorize_app()
-    monkeypatch.setattr(flask_app, "create_app", lambda: app)
+    monkeypatch.setattr(utils, "_app", app)
     monkeypatch.setattr(vectorize, "_vectorize_pending_impl", lambda **k: (0, 0))
 
     result = vectorize.vectorize_pending()
@@ -155,13 +229,12 @@ def test_vectorize_pending_records_job_row_when_work_done(monkeypatch):
     Input:  vectorize_pending runs with an impl that vectorized 5/5 docs
     Output: returns 5 and creates exactly one success CrawlJob row
     """
-    import flask_app
     from flask_app import db
     from flask_app.models.crawl_job import CrawlJob
-    from celery_worker.tasks import vectorize
+    from celery_worker.tasks import utils, vectorize
 
     app = _sqlite_vectorize_app()
-    monkeypatch.setattr(flask_app, "create_app", lambda: app)
+    monkeypatch.setattr(utils, "_app", app)
     monkeypatch.setattr(vectorize, "_vectorize_pending_impl", lambda **k: (5, 5))
 
     result = vectorize.vectorize_pending()

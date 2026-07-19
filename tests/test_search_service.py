@@ -218,6 +218,51 @@ def test_get_vector_hits_skips_cpu_fallback_when_disabled():
     assert hits == []
 
 
+class _FakeRedis:
+    """Minimal in-memory stand-in for redis.Redis's get/setex, used to exercise
+    cached_json's real (non-TESTING-bypassed) read-through path."""
+
+    def __init__(self):
+        self._store = {}
+
+    def get(self, key):
+        return self._store.get(key)
+
+    def setex(self, key, ttl, value):
+        self._store[key] = value.encode() if isinstance(value, str) else value
+
+
+def test_get_vector_hits_cached_shares_one_computation_across_calls():
+    """
+    Input:  get_vector_hits_cached("same query") called twice, no Flask
+            TESTING context (so cached_json's real Redis read-through path
+            runs instead of its TESTING bypass)
+    Output: the underlying get_vector_hits is invoked only once; both calls
+            return the same result
+    Details:
+        Regression test for the Set-2 efficiency fix: /api/semantic/vector and
+        /api/semantic/summary both used to call get_vector_hits independently
+        for the same query. get_vector_hits_cached wraps it in
+        services.cache.cached_json so a second call for the same query reuses
+        the first call's result instead of repeating the embedding call and
+        k-NN search.
+    """
+    fake_redis = _FakeRedis()
+    mock_hits = [_make_hit("v1", score=0.9)]
+
+    with patch("flask_app.services.cache.get_redis", return_value=fake_redis), \
+         patch("flask_app.services.search.get_vector_hits",
+               return_value=(mock_hits, True)) as mock_get_hits:
+        from flask_app.services.search import get_vector_hits_cached
+
+        first = get_vector_hits_cached("same query")
+        second = get_vector_hits_cached("same query")
+
+    assert mock_get_hits.call_count == 1
+    assert first == (mock_hits, True)
+    assert second == (mock_hits, True)
+
+
 def test_hybrid_bm25_failure_returns_empty():
     """
     Input:  BM25 raises; embedding also None
@@ -255,6 +300,129 @@ def test_bm25_body_sort_date_desc():
     assert "sort" in body
     assert body["sort"][0] == {"crawled_at": "desc"}
     assert body["sort"][1] == "_score"
+
+
+def test_bm25_body_collapses_on_url():
+    """
+    Input: default bm25_body() call
+    Output: body has collapse:{field: url} — one hit per page, not one per
+            chunk (SEARCH-001: a page indexed as many chunks sharing one url
+            was returning multiple top-level results for the same page)
+    """
+    from flask_app.services.search import bm25_body
+    body = bm25_body("test query")
+    assert body["collapse"] == {"field": "url"}
+
+
+def test_bm25_body_with_dorks_collapses_on_url():
+    """
+    Input: bm25_body_with_dorks() with a dork operator (non-passthrough path)
+    Output: body has collapse:{field: url}, same as the plain bm25_body path
+    """
+    from flask_app.services.search import bm25_body_with_dorks
+    body = bm25_body_with_dorks('site:example.com test')
+    assert body["collapse"] == {"field": "url"}
+
+
+def test_execute_bm25_total_uses_distinct_urls_aggregation():
+    """
+    Input: OpenSearch response with hits.total.value=18 (raw chunk count) but
+           aggregations.distinct_urls.value=1 (one distinct page, collapsed)
+    Output: execute_bm25 reports total=1, not 18 — the collapsed, accurate
+            count, not the pre-collapse chunk count
+    """
+    from flask_app.services.search import execute_bm25
+    mock_client = MagicMock()
+    mock_client.search.return_value = {
+        "took": 5,
+        "hits": {"total": {"value": 18, "relation": "eq"}, "hits": [_make_hit("d1")]},
+        "aggregations": {
+            "by_service": {"buckets": []},
+            "distinct_urls": {"value": 1},
+        },
+    }
+    took_ms, total, page_count, hits, sources = execute_bm25("test", page=1, client=mock_client)
+    assert total == 1
+    assert page_count == 1
+
+
+def test_execute_bm25_total_falls_back_to_raw_hits_total_without_agg():
+    """
+    Input: OpenSearch response with no distinct_urls aggregation (e.g. an
+           older/minimal mock, or a cluster that stripped unknown aggs)
+    Output: execute_bm25 falls back to hits.total.value rather than crashing
+    """
+    from flask_app.services.search import execute_bm25
+    mock_client = MagicMock()
+    mock_client.search.return_value = {
+        "took": 5,
+        "hits": {"total": {"value": 7, "relation": "eq"}, "hits": [_make_hit("d1")]},
+        "aggregations": {"by_service": {"buckets": []}},
+    }
+    took_ms, total, page_count, hits, sources = execute_bm25("test", page=1, client=mock_client)
+    assert total == 7
+
+
+def test_bm25_body_by_service_agg_has_distinct_urls_subagg():
+    """
+    Input: default bm25_body() call
+    Output: body's by_service terms aggregation has a nested distinct_urls
+            cardinality sub-aggregation — without it, facet counts would
+            keep counting chunks per service instead of distinct pages
+            (same pre-/post-collapse mismatch as the top-level total, just
+            one level down)
+    """
+    from flask_app.services.search import bm25_body
+    body = bm25_body("test query")
+    assert body["aggs"]["by_service"]["aggs"] == {
+        "distinct_urls": {"cardinality": {"field": "url"}}
+    }
+
+
+def test_execute_bm25_sources_use_distinct_urls_subagg():
+    """
+    Input: a by_service bucket with doc_count=15092 (raw chunk count) but a
+           nested distinct_urls sub-agg value of 6516 (distinct pages)
+    Output: sources reports n=6516, not 15092 — matches the real
+            Hanna-Barbera-class discrepancy found live (one heavily-chunked
+            service's doc_count exceeded the corrected top-level total)
+    """
+    from flask_app.services.search import execute_bm25
+    mock_client = MagicMock()
+    mock_client.search.return_value = {
+        "took": 5,
+        "hits": {"total": {"value": 20000, "relation": "eq"}, "hits": [_make_hit("d1")]},
+        "aggregations": {
+            "by_service": {
+                "buckets": [
+                    {"key": "Wikipedia (Kiwix)", "doc_count": 15092,
+                     "distinct_urls": {"value": 6516}},
+                ]
+            },
+            "distinct_urls": {"value": 6516},
+        },
+    }
+    _, _, _, _, sources = execute_bm25("test", page=1, client=mock_client)
+    assert sources == [{"name": "Wikipedia (Kiwix)", "n": 6516}]
+
+
+def test_execute_bm25_sources_fall_back_to_doc_count_without_subagg():
+    """
+    Input: a by_service bucket with only doc_count, no nested distinct_urls
+           sub-agg (e.g. an older/minimal mock)
+    Output: sources falls back to doc_count rather than crashing
+    """
+    from flask_app.services.search import execute_bm25
+    mock_client = MagicMock()
+    mock_client.search.return_value = {
+        "took": 5,
+        "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [_make_hit("d1")]},
+        "aggregations": {
+            "by_service": {"buckets": [{"key": "kiwix", "doc_count": 1}]},
+        },
+    }
+    _, _, _, _, sources = execute_bm25("test", page=1, client=mock_client)
+    assert sources == [{"name": "kiwix", "n": 1}]
 
 
 def test_get_vector_hits_opensearch_exception_logs_exception():

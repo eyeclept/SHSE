@@ -8,7 +8,7 @@ Description:
     All tests use a mock session; no live LLM API required.
 """
 # Imports
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -16,7 +16,23 @@ from flask_app.services.llm import get_embedding, generate_summary, rewrite_quer
 
 # Globals
 
+
 # Functions
+class _FakeRedis:
+    """Minimal in-memory stand-in for redis.Redis's get/setex, used to exercise
+    cached_json's real (non-TESTING-bypassed) read-through path. Same pattern
+    as tests/test_search_service.py's _FakeRedis."""
+
+    def __init__(self):
+        self._store = {}
+
+    def get(self, key):
+        return self._store.get(key)
+
+    def setex(self, key, ttl, value):
+        self._store[key] = value.encode() if isinstance(value, str) else value
+
+
 def _mock_session(json_body, status_code=200, raise_exc=None):
     """
     Input:
@@ -189,13 +205,48 @@ def test_get_llm_settings_falls_back_to_env_vars():
     """
     Input:  no Flask app context (DB unavailable)
     Output: dict with env-var defaults, no exception raised
+    Details:
+        Patches services.cache.get_redis with an in-memory fake so the cache
+        wrapper's real (non-TESTING-bypassed) path runs deterministically
+        without touching production Redis.
     """
     from flask_app.services.llm import _get_llm_settings, _DEFAULT_SUMMARY_TEMPLATE
-    result = _get_llm_settings()
+    with patch("flask_app.services.cache.get_redis", return_value=_FakeRedis()):
+        result = _get_llm_settings()
     assert "gen_model" in result
     assert "embed_model" in result
     assert "summary_template" in result
     assert result["summary_template"] == _DEFAULT_SUMMARY_TEMPLATE
+
+
+def test_get_llm_settings_caches_across_calls():
+    """
+    Input:  _get_llm_settings() called twice with no db_session, real (fake)
+            Redis read-through path
+    Output: the DB is queried only once; both calls return the same dict
+    Details:
+        Regression test for the Set-10 efficiency fix — a single search
+        request can call _get_llm_settings() up to three times (rewrite_query,
+        generate_summary, generate_keywords). Caching the result means only
+        the first call reaches the DB.
+    """
+    from flask_app.services.llm import _get_llm_settings
+
+    mock_row = MagicMock()
+    mock_row.key = "llm.gen_model"
+    mock_row.value = "custom-model"
+
+    mock_session = MagicMock()
+    mock_session.query.return_value.filter.return_value = [mock_row]
+
+    with patch("flask_app.services.cache.get_redis", return_value=_FakeRedis()), \
+         patch("flask_app.db.session", mock_session):
+        first = _get_llm_settings()
+        second = _get_llm_settings()
+
+    assert first == second
+    assert first["gen_model"] == "custom-model"
+    assert mock_session.query.call_count == 1
 
 
 def test_get_llm_settings_reads_from_db_session():

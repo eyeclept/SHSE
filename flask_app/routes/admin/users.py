@@ -101,11 +101,13 @@ def admin_tokens():
     """
     from flask_app import db
     from flask_app.models.api_token import ApiToken
-    from flask_app.models.user import User  # noqa: F401 — ApiToken.user relationship
+    from sqlalchemy.orm import selectinload
 
     tokens = (
         db.session.execute(
-            db.select(ApiToken).order_by(ApiToken.id.desc())
+            db.select(ApiToken)
+            .options(selectinload(ApiToken.user))
+            .order_by(ApiToken.id.desc())
         )
         .scalars()
         .all()

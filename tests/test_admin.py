@@ -36,6 +36,7 @@ def app():
     from flask_app.models.system_setting import SystemSetting                 # noqa: F401
     from flask_app.models.password_reset_token import PasswordResetToken      # noqa: F401
     from flask_app.models.webauthn_credential import WebAuthnCredential       # noqa: F401
+    from flask_app.models.api_token import ApiToken                          # noqa: F401
     from flask_app.routes.auth import auth_bp
     from flask_app.routes.search import search_bp
     from flask_app.routes.admin import admin_bp
@@ -125,19 +126,26 @@ def test_dashboard_redirects_unauthenticated(client):
 def test_dashboard_renders_for_admin(admin_client):
     """
     Input: GET /admin/ as admin with mocked health and OS
-    Output: 200 HTML containing 'Overview'
+    Output: 200 HTML containing 'Overview'; index stats come from a single
+        OpenSearch search() call, not a count() plus two search() calls
+        (regression for the 36.4 Set 4 audit finding — see
+        Assist/audits/efficiency/04-admin-console/).
     """
     mc = MagicMock()
-    mc.count.return_value = {"count": 42}
-    mc.search.side_effect = [
-        {"aggregations": {"svc": {"value": 3}, "vectorized": {"doc_count": 30}}},
-        {"hits": {"hits": [{"_source": {"crawled_at": "2026-04-25T00:00:00"}}]}},
-    ]
+    mc.search.return_value = {
+        "hits": {
+            "total": {"value": 42, "relation": "eq"},
+            "hits": [{"_source": {"crawled_at": "2026-04-25T00:00:00"}}],
+        },
+        "aggregations": {"svc": {"value": 3}, "vectorized": {"doc_count": 30}},
+    }
     with patch("flask_app.routes.admin.health._check_services", return_value=_mock_health()), \
          patch("flask_app.services.opensearch.get_client", return_value=mc):
         r = admin_client.get("/admin/")
     assert r.status_code == 200
     assert b"Overview" in r.data
+    assert mc.search.call_count == 1
+    mc.count.assert_not_called()
 
 
 # ── Health checks ─────────────────────────────────────────────────────────
@@ -307,11 +315,10 @@ def test_dashboard_vectorize_job_shows_dash_not_deleted(app, admin_client):
         db.session.commit()
 
     mc = MagicMock()
-    mc.count.return_value = {"count": 0}
-    mc.search.side_effect = [
-        {"aggregations": {"svc": {"value": 0}, "vectorized": {"doc_count": 0}}},
-        {"hits": {"hits": []}},
-    ]
+    mc.search.return_value = {
+        "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
+        "aggregations": {"svc": {"value": 0}, "vectorized": {"doc_count": 0}},
+    }
     with patch("flask_app.routes.admin.health._check_services", return_value=_mock_health()), \
          patch("flask_app.services.opensearch.get_client", return_value=mc):
         r = admin_client.get("/admin/")
@@ -445,6 +452,94 @@ def test_self_demote_is_rejected(app, admin_client):
     with app.app_context():
         updated = db.session.get(User, self_id)
         assert updated.role == "admin"
+
+
+# ── API token audit (36.4 efficiency fix) ────────────────────────────────
+
+def _select_count_for_tokens_page(app, client, token_count):
+    """Add `token_count` tokens for a fresh user, GET /admin/tokens, return
+    (response, number of SELECT statements issued)."""
+    from flask_app.models.user import User
+    from flask_app.models.api_token import ApiToken
+    from sqlalchemy import event
+
+    with app.app_context():
+        owner = User(username=f"tokenowner{token_count}", role="user")
+        owner.set_password("pass")
+        db.session.add(owner)
+        db.session.commit()
+        for i in range(token_count):
+            db.session.add(ApiToken(
+                name=f"token-{i}", token_hash=f"hash{token_count}-{i}" * 4, user_id=owner.id,
+            ))
+        db.session.commit()
+
+        statements = []
+        engine = db.session.get_bind()
+
+        def _count(conn, cursor, statement, *a, **kw):
+            if statement.strip().upper().startswith("SELECT"):
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _count)
+        try:
+            r = client.get("/admin/tokens")
+        finally:
+            event.remove(engine, "before_cursor_execute", _count)
+
+    return r, len(statements)
+
+
+def test_tokens_page_lists_usernames_without_n_plus_one(app, admin_client):
+    """
+    Input: GET /admin/tokens with 1 token vs. 5 tokens for different owners
+    Output: 200 HTML listing each token's owner username; the SELECT count
+        is identical at both token volumes, proving the ApiToken query's
+        eager-loaded .user (selectinload) replaced the old per-row load
+        (regression for the N+1 found in the 36.4 Set 4 audit — see
+        Assist/audits/efficiency/04-admin-console/).
+    """
+    r_small, count_small = _select_count_for_tokens_page(app, admin_client, 1)
+    assert r_small.status_code == 200
+
+    r_large, count_large = _select_count_for_tokens_page(app, admin_client, 5)
+    assert r_large.status_code == 200
+    assert b"tokenowner5" in r_large.data
+
+    assert count_large == count_small, (
+        f"SELECT count grew with token count ({count_small} -> {count_large}) "
+        "— .user is no longer eager-loaded, N+1 has regressed"
+    )
+
+
+def test_config_get_batches_system_setting_lookups(app, admin_client):
+    """
+    Input: GET /admin/config
+    Output: 200; exactly one SELECT against system_settings, not one per
+        setting key (regression for the 4x single-PK-lookup finding in the
+        36.4 Set 4 audit — see Assist/audits/efficiency/04-admin-console/).
+    """
+    from sqlalchemy import event
+
+    statements = []
+    with app.app_context():
+        engine = db.session.get_bind()
+
+        def _count(conn, cursor, statement, *a, **kw):
+            if statement.strip().upper().startswith("SELECT") and "system_settings" in statement:
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _count)
+        try:
+            r = admin_client.get("/admin/config")
+        finally:
+            event.remove(engine, "before_cursor_execute", _count)
+
+    assert r.status_code == 200
+    assert len(statements) == 1, (
+        f"expected exactly 1 batched SELECT against system_settings, got "
+        f"{len(statements)}: {statements}"
+    )
 
 
 # ── 18b: AI Summary admin control ────────────────────────────────────────────

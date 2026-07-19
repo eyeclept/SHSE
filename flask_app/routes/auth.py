@@ -33,6 +33,64 @@ def _login_rate_limit() -> str:
     from flask_app.config import Config
     return Config.LOGIN_RATE_LIMIT
 
+
+_USER_EXISTENCE_CACHE_TTL = 60
+
+
+def _any_user_exists() -> bool:
+    """
+    Input:  None
+    Output: True if the users table has at least one row
+    Details:
+        Cached via services.cache.cached_json since the outcome is permanently
+        fixed once True and login()/register() would otherwise re-run this query
+        on every single request forever. Invalidated explicitly by
+        _invalidate_user_existence_cache() right after a user is created, so the
+        cache never serves a stale "no users yet" past the point a user exists.
+    """
+    from flask_app.services.cache import cached_json
+    return cached_json(
+        "auth:any_user_exists",
+        _USER_EXISTENCE_CACHE_TTL,
+        lambda: db.session.execute(db.select(User)).scalars().first() is not None,
+    )
+
+
+def _any_admin_exists() -> bool:
+    """
+    Input:  None
+    Output: True if the users table has at least one row with role='admin'
+    Details:
+        Same caching rationale as _any_user_exists(). This one gates setup() —
+        the unauthenticated first-run admin-creation flow — so staleness here
+        would let a second admin be created through /setup; invalidated on
+        every user creation for that reason, not just relied on for TTL expiry.
+    """
+    from flask_app.services.cache import cached_json
+    return cached_json(
+        "auth:any_admin_exists",
+        _USER_EXISTENCE_CACHE_TTL,
+        lambda: db.session.execute(db.select(User).filter_by(role="admin")).scalars().first() is not None,
+    )
+
+
+def _invalidate_user_existence_cache():
+    """
+    Input:  None
+    Output: None
+    Details:
+        Deletes both cache keys so the next login()/register()/setup() request
+        re-reads the users table directly. Call immediately after committing a
+        newly created user. Any Redis failure is logged at WARNING and
+        swallowed — a missed invalidation just means the old TTL runs out
+        naturally instead of the request crashing.
+    """
+    from flask_app.services.cache import get_redis
+    try:
+        get_redis().delete("auth:any_user_exists", "auth:any_admin_exists")
+    except Exception:
+        logger.warning("_invalidate_user_existence_cache: redis delete failed", exc_info=True)
+
 # Functions
 @auth_bp.route("/login", methods=["GET", "POST"])
 @limiter.limit(lambda: _login_rate_limit())
@@ -46,8 +104,7 @@ def login():
         On a fresh install (empty user table) there is no admin to log in as —
         no default admin is seeded — so funnel to the first-run /setup flow.
     """
-    no_users = db.session.execute(db.select(User)).scalars().first() is None
-    if no_users:
+    if not _any_user_exists():
         return redirect(url_for("auth.setup"))
 
     if request.method == "POST":
@@ -145,8 +202,9 @@ def register():
         user.set_password(password)
         db.session.add(user)
         db.session.commit()
+        _invalidate_user_existence_cache()
         return redirect(url_for("auth.login"))
-    is_first = db.session.execute(db.select(User)).scalars().first() is None
+    is_first = not _any_user_exists()
     return render_template("register.html", is_first=is_first, sso_enabled=sso_enabled)
 
 
@@ -159,10 +217,7 @@ def setup():
         First-run only. Creates the initial admin account.
         Redirects to login if an admin already exists.
     """
-    admin_exists = db.session.execute(
-        db.select(User).filter_by(role="admin")
-    ).scalars().first() is not None
-    if admin_exists:
+    if _any_admin_exists():
         return redirect(url_for("auth.login"))
     if request.method == "POST":
         username = request.form.get("username", "").strip()
@@ -175,6 +230,7 @@ def setup():
         user.set_password(password)
         db.session.add(user)
         db.session.commit()
+        _invalidate_user_existence_cache()
         return redirect(url_for("auth.login"))
     return render_template("setup.html")
 
@@ -228,6 +284,7 @@ def sso_callback():
     user = db.session.execute(
         db.select(User).filter_by(sso_identity=sub)
     ).scalar_one_or_none()
+    is_new_user = user is None
     if not user:
         username = userinfo.get("preferred_username") or userinfo.get("email") or sub
         user = User(username=username, role=role, sso_identity=sub)
@@ -235,6 +292,8 @@ def sso_callback():
     else:
         user.role = role
     db.session.commit()
+    if is_new_user:
+        _invalidate_user_existence_cache()
     login_user(user)
     return redirect(url_for("search.home"))
 
@@ -376,13 +435,13 @@ def webauthn_challenge():
         return redirect(url_for("auth.login"))
 
     from flask_app.models.webauthn_credential import WebAuthnCredential
-    credentials = db.session.execute(
-        db.select(WebAuthnCredential).filter_by(user_id=user_id)
-    ).scalars().all()
 
     if request.method == "GET":
         import os
         import base64
+        credentials = db.session.execute(
+            db.select(WebAuthnCredential).filter_by(user_id=user_id)
+        ).scalars().all()
         challenge = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
         session["webauthn_challenge"] = challenge
         cred_ids = [

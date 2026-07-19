@@ -256,6 +256,33 @@ def _save_history(query):
         logger.warning("Failed to save search history", exc_info=True)
 
 
+def _history_rows(q_filter):
+    """
+    Input:  q_filter — case-insensitive substring filter; "" for no filter
+    Output: list of {"q", "when", "results"} dicts for the current user,
+            newest first, capped at 200 rows
+    Details:
+        The substring filter is pushed into the SQL WHERE clause (via ilike,
+        with %/_/\\ escaped so literal occurrences in a past query aren't
+        treated as LIKE wildcards) before the LIMIT 200, instead of fetching
+        the newest 200 rows unfiltered and discarding non-matches in Python —
+        avoids hydrating/discarding rows on every filter keystroke and avoids
+        silently missing older matches past the 200-row cutoff.
+    """
+    from flask_app import db
+    from flask_app.models.search_history import SearchHistory
+
+    query = db.session.query(SearchHistory).filter_by(user_id=current_user.id)
+    if q_filter:
+        escaped = q_filter.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        query = query.filter(SearchHistory.query.ilike(f"%{escaped}%", escape="\\"))
+    rows = query.order_by(SearchHistory.timestamp.desc()).limit(200).all()
+    return [
+        {"q": r.query, "when": str(r.timestamp)[:16] if r.timestamp else "—", "results": None}
+        for r in rows
+    ]
+
+
 @search_bp.route("/history")
 @login_required
 def history():
@@ -266,21 +293,8 @@ def history():
         Returns search history for the current logged-in user, newest first.
         Unauthenticated users are redirected to login.
     """
-    from flask_app import db
-    from flask_app.models.search_history import SearchHistory
-
     q_filter = request.args.get("q", "").strip()
-    query = (
-        db.session.query(SearchHistory)
-        .filter_by(user_id=current_user.id)
-        .order_by(SearchHistory.timestamp.desc())
-        .limit(200)
-    )
-    rows = [
-        {"q": r.query, "when": str(r.timestamp)[:16] if r.timestamp else "—", "results": None}
-        for r in query.all()
-        if not q_filter or q_filter.lower() in r.query.lower()
-    ]
+    rows = _history_rows(q_filter)
     return render_template("history.html", history=rows, q=q_filter)
 
 
@@ -309,24 +323,10 @@ def history_filter():
     Input: q (filter string) — HTMX request
     Output: rendered history list partial
     """
-    from flask_app import db
-    from flask_app.models.search_history import SearchHistory
-    from flask import url_for
-
     if not current_user.is_authenticated:
         return ""
     q_filter = request.args.get("q", "").strip()
-    rows = [
-        {"q": r.query, "when": str(r.timestamp)[:16] if r.timestamp else "—", "results": None}
-        for r in (
-            db.session.query(SearchHistory)
-            .filter_by(user_id=current_user.id)
-            .order_by(SearchHistory.timestamp.desc())
-            .limit(200)
-            .all()
-        )
-        if not q_filter or q_filter.lower() in r.query.lower()
-    ]
+    rows = _history_rows(q_filter)
     return render_template("history.html", history=rows, q=q_filter)
 
 

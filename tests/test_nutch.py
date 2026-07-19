@@ -117,6 +117,46 @@ def test_discover_urls_title_falls_back_to_url_when_missing():
     assert leftover == []
 
 
+def test_discover_urls_with_text_skips_script_and_nav_content():
+    """
+    Input: seed page with <title>, <script>, <nav>, and real body content
+    Output: title captured correctly; script/nav text excluded from the
+            extracted body text
+    Details:
+        Regression test for efficiency finding #2 (03-crawl-indexing-pipeline):
+        _discover_urls(with_text=True) now parses the page body once via a
+        combined extractor instead of running separate title/text parser
+        passes — this confirms the merge preserved both behaviors together,
+        not just each one in isolation.
+    """
+    from flask_app.services import nutch
+
+    seed = "http://site.local/"
+
+    def fake_get(url, **_kw):
+        r = MagicMock()
+        r.raise_for_status.return_value = None
+        r.headers = {"Content-Type": "text/html"}
+        r.text = (
+            "<html><head><title>Site Home</title>"
+            "<script>var x = 1;</script></head>"
+            "<body><nav>Menu Link</nav><p>Real body content.</p></body></html>"
+        )
+        r.url = url
+        return r
+
+    with patch("flask_app.services.nutch.requests.get", side_effect=fake_get):
+        pages, leftover = nutch._discover_urls(seed, max_depth=0, with_text=True)
+
+    # Neither the old separate _TextExtractor nor the combined extractor skips
+    # <title> content from the body text (title isn't in _skip_tags) — this
+    # matches _extract_text()'s own pre-existing behavior, not a regression.
+    assert pages == [(seed, "Site Home", "Site Home Real body content.")]
+    assert "var x = 1" not in pages[0][2]
+    assert "Menu Link" not in pages[0][2]
+    assert leftover == []
+
+
 def test_discover_urls_returns_leftover_queue_when_max_urls_hit():
     """
     Input: seed linking to two pages, max_urls=1 (only the seed itself fits)

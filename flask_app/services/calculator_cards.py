@@ -79,6 +79,16 @@ _ALLOWED_NAMES = {
     "inf": math.inf,
 }
 
+_BINOP_FUNCS = {
+    ast.Add:      lambda a, b: a + b,
+    ast.Sub:      lambda a, b: a - b,
+    ast.Mult:     lambda a, b: a * b,
+    ast.Div:      lambda a, b: a / b,
+    ast.Mod:      lambda a, b: a % b,
+    ast.Pow:      lambda a, b: a ** b,
+    ast.FloorDiv: lambda a, b: a // b,
+}
+
 
 # Functions
 def _preprocess(expr: str) -> str:
@@ -147,16 +157,7 @@ def _eval_node(node) -> Union[float, int]:
     if isinstance(node, ast.BinOp):
         left  = _eval_node(node.left)
         right = _eval_node(node.right)
-        ops = {
-            ast.Add:      lambda a, b: a + b,
-            ast.Sub:      lambda a, b: a - b,
-            ast.Mult:     lambda a, b: a * b,
-            ast.Div:      lambda a, b: a / b,
-            ast.Mod:      lambda a, b: a % b,
-            ast.Pow:      lambda a, b: a ** b,
-            ast.FloorDiv: lambda a, b: a // b,
-        }
-        fn = ops.get(type(node.op))
+        fn = _BINOP_FUNCS.get(type(node.op))
         if fn is None:
             raise ValueError(f"Unsupported operator: {type(node.op).__name__}")
         return fn(left, right)

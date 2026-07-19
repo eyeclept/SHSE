@@ -116,13 +116,6 @@ _ENERGY = {
 
 _FAMILIES = [_LENGTH, _MASS, _VOLUME, _SPEED, _DATA, _TIME, _AREA, _PRESSURE, _ENERGY]
 
-# Canonical unit name → display label (for clean output)
-_CANONICAL = {}
-for _fam in _FAMILIES:
-    for _k in _fam:
-        if len(_k) <= 6 and " " not in _k:
-            _CANONICAL[_k] = _k
-
 # Temperature aliases (handled separately — non-linear)
 _TEMP_ALIASES = {
     "c": "C", "celsius": "C", "degrees celsius": "C", "°c": "C",

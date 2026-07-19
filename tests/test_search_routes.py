@@ -293,6 +293,105 @@ def test_save_history_not_written_for_anonymous_user(app, client):
 
     assert r.status_code == 200
 
+
+# ── history() / history_filter() — SQL-side filtering ─────────────────────
+
+def _login_history_user(app, client, username="histfilter"):
+    from flask_app.models.user import User
+
+    with app.app_context():
+        user = User(username=username, role="user")
+        user.set_password("pass")
+        db.session.add(user)
+        db.session.commit()
+        user_id = user.id
+
+    client.post("/login", data={"username": username, "password": "pass"})
+    return user_id
+
+
+def _seed_history(app, user_id, queries):
+    from flask_app.models.search_history import SearchHistory
+
+    with app.app_context():
+        for q in queries:
+            db.session.add(SearchHistory(user_id=user_id, query=q))
+        db.session.commit()
+
+
+def test_history_filter_matches_case_insensitive_substring(app, client):
+    """
+    Input:  history rows "cats and dogs", "CATS ARE GREAT", "weather report";
+            GET /history?q=cats
+    Output: only the two cat-related rows are returned
+    """
+    user_id = _login_history_user(app, client)
+    _seed_history(app, user_id, ["cats and dogs", "CATS ARE GREAT", "weather report"])
+
+    r = client.get("/history?q=cats")
+
+    assert r.status_code == 200
+    assert b"cats and dogs" in r.data
+    assert b"CATS ARE GREAT" in r.data
+    assert b"weather report" not in r.data
+
+
+def test_history_filter_escapes_like_wildcards(app, client):
+    """
+    Input:  history rows "100% uptime", "1000 uptime"; GET /history?q=100%25
+    Output: only the literal "100% uptime" row matches — the % in the filter
+            is treated as a literal character, not a SQL LIKE wildcard
+    """
+    user_id = _login_history_user(app, client)
+    _seed_history(app, user_id, ["100% uptime", "1000 uptime"])
+
+    r = client.get("/history?q=100%25")  # %25 is a URL-encoded literal '%'
+
+    assert r.status_code == 200
+    assert b"100% uptime" in r.data
+    assert b"1000 uptime" not in r.data
+
+
+def test_history_filter_htmx_endpoint_matches_same_rows(app, client):
+    """
+    Input:  history rows "linux server", "mac setup"; GET /history/_filter?q=linux
+    Output: only the matching row is returned (mirrors history()'s filtering)
+    """
+    user_id = _login_history_user(app, client)
+    _seed_history(app, user_id, ["linux server", "mac setup"])
+
+    r = client.get("/history/_filter?q=linux")
+
+    assert r.status_code == 200
+    assert b"linux server" in r.data
+    assert b"mac setup" not in r.data
+
+
+def test_history_filter_scoped_to_current_user(app, client):
+    """
+    Input:  two users each with a "shared-term" history row; one logs in
+    Output: only the logged-in user's own row is returned
+    """
+    from flask_app.models.user import User
+    from flask_app.models.search_history import SearchHistory
+
+    with app.app_context():
+        other = User(username="otheruser", role="user")
+        other.set_password("pass")
+        db.session.add(other)
+        db.session.commit()
+        db.session.add(SearchHistory(user_id=other.id, query="shared-term from other"))
+        db.session.commit()
+
+    user_id = _login_history_user(app, client)
+    _seed_history(app, user_id, ["shared-term from me"])
+
+    r = client.get("/history?q=shared-term")
+
+    assert r.status_code == 200
+    assert b"shared-term from me" in r.data
+    assert b"shared-term from other" not in r.data
+
     with app.app_context():
         count = db.session.query(SearchHistory).filter_by(query="anon-test").count()
         assert count == 0
