@@ -1,0 +1,84 @@
+=== 1 ===
+perf: audit and harden auth/session security paths
+
+Efficiency and correctness pass over token backend and auth routes.
+See flask_app/routes/auth.py, flask_app/services/token_backend.py.
+
+=== 2 ===
+perf: efficiency pass on search retrieval pipeline
+
+Reduce redundant OpenSearch round trips and tighten the search route.
+See flask_app/routes/search.py, flask_app/services/search.py,
+flask_app/services/opensearch.py.
+
+=== 3 ===
+perf: efficiency pass on crawl/indexing pipeline, add search_history index
+
+Adds migrations/versions/0016_search_history_index.py to back a query
+pattern that was doing a full scan.
+See flask_app/services/nutch.py, flask_app/services/opensearch.py.
+
+=== 4 ===
+perf: fix N+1 query and batch settings lookups in admin console
+
+admin_tokens() no longer N+1s over ApiToken.user; crawler_config() batches
+SystemSetting lookups into one IN-query instead of four sequential PK
+lookups; _get_index_stats() collapses three sequential OpenSearch round
+trips into one.
+See flask_app/routes/admin/config.py, flask_app/routes/admin/health.py,
+flask_app/routes/admin/users.py.
+
+=== 5 ===
+chore: remove retired ClaudDesignItems/handoff staging directory
+
+Templates and fixtures were superseded by flask_app/templates/; the
+handoff directory was stale scaffolding, not in use.
+
+=== 6 ===
+perf: offload blocking OpenSearch call off the MCP event loop
+
+search_lab() ran a blocking OpenSearch request directly on the coroutine
+FastMCP dispatches on, freezing the single-process event loop for the
+duration of the call. Wrapped in asyncio.to_thread().
+See mcp_server/main.py.
+
+=== 7 ===
+perf: hoist operator dispatch dict, drop dead unit-converter table
+
+_eval_node() rebuilt a 7-entry operator dispatch dict on every AST node
+visited instead of once per process. Removed an unused canonical-units
+table with zero call sites.
+See flask_app/services/calculator_cards.py,
+flask_app/services/unit_converter_cards.py.
+
+=== 8 ===
+perf: reuse process-wide Flask app singleton in vectorize_pending
+
+vectorize_pending() built a fresh Flask app (and SQLAlchemy engine/pool)
+on every dispatch instead of reusing the singleton every other Celery
+task already shares.
+See celery_worker/tasks/vectorize.py.
+
+=== 9 ===
+perf: index crawl_jobs on started_at and status
+
+Admin job listing and health dashboard both sort/filter on these columns
+on every page load with no supporting index.
+See migrations/versions/0017_crawl_jobs_indexes.py.
+
+=== 10 ===
+perf: cache LLM settings reads, batch page-level embeddings
+
+_get_llm_settings() ran an uncached DB query up to 3x per search request;
+now read-through cached. Vectorization embedded one document at a time
+despite a batch embedding API already existing; now batches normal-sized
+pages into one call.
+See flask_app/services/llm.py, celery_worker/tasks/vectorize.py.
+
+=== 11 ===
+perf: run BM25 and semantic search concurrently, cache ai_summary_enabled read
+
+search() ran BM25 and semantic search sequentially despite being
+independent; now runs them concurrently via ThreadPoolExecutor.
+semantic_summary() now reads llm.ai_summary_enabled through the existing
+cache instead of an uncached DB read on every request.
