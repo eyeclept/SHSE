@@ -38,7 +38,7 @@ _SEARCH_Q2 = "cell biology"
 def _stack_up():
     """
     Input: None
-    Output: bool — True if Flask server responds at localhost:5000
+    Output: bool. True if Flask server responds at localhost:5000
     """
     try:
         requests.get(_BASE_URL, timeout=3)
@@ -57,11 +57,11 @@ pytestmark = pytest.mark.skipif(
 def _login(page, base_url, username, password):
     """
     Input: page, base_url, username, password
-    Output: None — navigates to /login, fills credentials, submits form
+    Output: None. Navigates to /login, fills credentials, submits form
     Details:
         Waits for the username input to be visible before filling.
-        Under full-suite load the server may take longer to respond, so
-        a bare page.goto() followed immediately by page.fill() can race.
+        Under full-suite load the server may take longer to respond.
+        A bare page.goto() followed immediately by page.fill() can race.
     """
     page.goto(f"{base_url}/login")
     page.wait_for_selector("input[name='username']", state="visible", timeout=60000)
@@ -234,7 +234,7 @@ def test_filter_service_checkbox_appends_param(page, base_url):
         with the checkbox. Submits via the Apply button inside the filter form.
     """
     page.goto(f"{base_url}/search?q={_SEARCH_Q1.replace(' ', '+')}")
-    # Open the filter <details> panel — click the summary (Filters button)
+    # Open the filter <details> panel. Click the summary (Filters button).
     filter_summary = page.locator("details summary").filter(has_text="Filters")
     if not filter_summary.count():
         pytest.skip("No Filters button — results page may have no filter panel")
@@ -261,7 +261,7 @@ def test_newest_first_sort_appends_date_desc(page, base_url):
         then click the 'Newest first' anchor link.
     """
     page.goto(f"{base_url}/search?q={_SEARCH_Q1.replace(' ', '+')}")
-    # Open the sort <details> dropdown — find the details that contains sort links
+    # Open the sort <details> dropdown. Find the details that contains sort links.
     sort_details = page.locator("details").filter(has_text="Newest first")
     if not sort_details.count():
         pytest.skip("Sort dropdown not found on results page")
@@ -278,9 +278,9 @@ def test_result_cards_show_title_url_snippet(page, base_url):
     Output: first result item contains a title link (href) and snippet paragraph
     Details:
         Requires indexed Wikipedia content. Result items are rendered as <li>
-        elements (no CSS class) by _result_item.html — each contains an <a href>
+        elements (no CSS class) by _result_item.html. Each contains an <a href>
         for the title and a <p> for the snippet. Use li:has(a[href]):has(p)
-        to target actual result rows rather than .shse-card (used for answer cards).
+        to target result rows, not .shse-card (used for answer cards).
     """
     page.goto(f"{base_url}/search?q={_SEARCH_Q1.replace(' ', '+')}")
     results = page.locator("li:has(a[href]):has(p)")
@@ -305,12 +305,12 @@ def test_calculator_card_renders_for_math_query(page, base_url):
     Details:
         The calculator service detects arithmetic expressions and renders an inline
         answer card before BM25 results. The card's label div contains "Calculator".
-        Skip when the card is absent — expression may not be detected on this build.
+        Assert when the card is absent. Detection is deterministic on this build.
     """
     page.goto(f"{base_url}/search?q=2+%2B+2+%3D")
     page.wait_for_load_state("networkidle")
     card = page.locator(".shse-card").filter(has_text="Calculator")
-    # Calculator detection is pure-Python and deterministic — a missing card is a
+    # Calculator detection is pure-Python and deterministic. A missing card is a
     # regression, not an optional-service absence, so assert rather than skip.
     assert card.count(), "Calculator card not rendered for '2 + 2 =' — arithmetic detection regressed"
     expect(card.first).to_be_visible()
@@ -322,12 +322,13 @@ def test_unit_converter_card_renders_for_conversion_query(page, base_url):
     Output: a .shse-card element containing "Unit Converter" label is visible
     Details:
         The unit converter service detects "<n> <unit> to <unit>" queries and
-        renders an inline card with the label "Unit Converter". Skip when absent.
+        renders an inline card with the label "Unit Converter".
+        Assert when the card is absent. Detection is deterministic.
     """
     page.goto(f"{base_url}/search?q=5+km+to+miles")
     page.wait_for_load_state("networkidle")
     card = page.locator(".shse-card").filter(has_text="Unit Converter")
-    # Unit conversion is pure-Python and deterministic — assert rather than skip.
+    # Unit conversion is pure-Python and deterministic. Assert rather than skip.
     assert card.count(), "Unit converter card not rendered for '5 km to miles' — conversion detection regressed"
     expect(card.first).to_be_visible()
 
@@ -338,14 +339,14 @@ def test_datetime_card_renders_for_date_query(page, base_url):
     Output: a .shse-card element containing a date string is visible
     Details:
         The datetime service detects date/time queries. The card label is set by
-        answer_card.label (e.g. "Today's date"). Skip when not rendered.
+        answer_card.label (for example "Today's date"). Assert when not rendered.
     """
     page.goto(f"{base_url}/search?q=what+day+is+today")
     page.wait_for_load_state("networkidle")
     # Datetime card has data-ai-context attr and is an answer card (high z-order)
-    # Its label text varies; check for any shse-card that precedes the results list
+    # Its label text varies. Check for any shse-card that precedes the results list.
     cards = page.locator(".shse-card[data-ai-context]")
-    # Date/time resolution is pure-Python and deterministic — assert rather than skip.
+    # Date/time resolution is pure-Python and deterministic. Assert rather than skip.
     assert cards.count(), "Datetime answer card not rendered for 'what day is today' — date detection regressed"
     expect(cards.first).to_be_visible()
 

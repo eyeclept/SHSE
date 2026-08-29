@@ -9,6 +9,8 @@ Description:
     harvest), feed (RSS/Atom/ActivityPub), api-push (custom adapter).
 """
 # Imports
+from sqlalchemy.dialects import mysql
+
 from flask_app import db
 
 # Globals
@@ -43,12 +45,14 @@ class CrawlerTarget(db.Model):
     crawl_depth = db.Column(db.Integer, default=2)  # BFS max_depth for service/network targets
     schedule_yaml = db.Column(db.Text)
     yaml_source = db.Column(db.Text)
-    # JSON list of [url, depth] pairs — the BFS frontier left over after the
+    # JSON list of [url, depth] pairs. The BFS frontier left after the
     # last crawl hit max_urls (discovered but not yet fetched). Lets
     # crawl_incremental resume discovery from where the last run stopped
-    # instead of restarting from the seed. NULL until a crawl populates it;
-    # an explicit "[]" means the last run exhausted all reachable pages.
-    frontier_state = db.Column(db.Text)
+    # instead of restarting from the seed. NULL until a crawl populates it.
+    # An explicit "[]" means the last run exhausted all reachable pages.
+    # MySQL/MariaDB TEXT caps at 65,535 bytes, which a real frontier overflows
+    # (see migration 0018); LONGTEXT there, plain Text on SQLite for tests.
+    frontier_state = db.Column(db.Text().with_variant(mysql.LONGTEXT(), "mysql"))
 
     crawl_jobs = db.relationship("CrawlJob", backref="target", lazy=True)
 

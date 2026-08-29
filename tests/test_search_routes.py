@@ -138,7 +138,7 @@ def test_home_passes_stats_to_template(client):
 def test_home_opensearch_unreachable_returns_zeros(client):
     """
     Input: GET / when OpenSearch raises
-    Output: 200 with zero stats — no crash
+    Output: 200 with zero stats. No crash
     Details:
         _get_stats() catches all exceptions and falls back to zeros.
     """
@@ -236,7 +236,7 @@ def test_results_bad_page_param_does_not_crash(client):
 def test_results_opensearch_unreachable_returns_empty(client):
     """
     Input: GET /search?q=test when OpenSearch raises
-    Output: 200 with empty results — no 500 error
+    Output: 200 with empty results. No 500 error
     """
     with patch("flask_app.routes.search.get_client", side_effect=Exception("down")):
         r = client.get("/search?q=test")
@@ -294,7 +294,7 @@ def test_save_history_not_written_for_anonymous_user(app, client):
     assert r.status_code == 200
 
 
-# ── history() / history_filter() — SQL-side filtering ─────────────────────
+# ── history() / history_filter() - SQL-side filtering ─────────────────────
 
 def _login_history_user(app, client, username="histfilter"):
     from flask_app.models.user import User
@@ -339,7 +339,7 @@ def test_history_filter_matches_case_insensitive_substring(app, client):
 def test_history_filter_escapes_like_wildcards(app, client):
     """
     Input:  history rows "100% uptime", "1000 uptime"; GET /history?q=100%25
-    Output: only the literal "100% uptime" row matches — the % in the filter
+    Output: only the literal "100% uptime" row matches. The % in the filter
             is treated as a literal character, not a SQL LIKE wildcard
     """
     user_id = _login_history_user(app, client)
@@ -570,7 +570,7 @@ def test_results_unknown_sort_falls_back_to_relevance(client):
     Output: no 'sort' key in OpenSearch body (relevance = OpenSearch default)
     Details:
         Invalid sort values must be silently coerced to 'relevance' so that
-        hand-crafted URLs can't inject arbitrary sort DSL.
+        hand-crafted URLs cannot inject arbitrary sort DSL.
     """
     mock_client = MagicMock()
     mock_client.search.return_value = _fake_os_search_response([])
@@ -591,7 +591,7 @@ def test_vector_hits_in_context(app, client):
         Semantic results are fetched asynchronously via HTMX (/api/semantic),
         so search.results() always passes vector_hits=[] to the template.
         This test confirms the key is present in the context (even as an empty
-        list) regardless of LLM availability — the HTMX rail is what populates
+        list) regardless of LLM availability. The HTMX rail populates
         it at render time.
     """
     from flask import template_rendered

@@ -5,7 +5,7 @@ Email: eyeclept@pm.me
 
 Description:
     OpenSearch client. Handles BM25 search, vector search, document indexing,
-    and index management (wipe, delete by target).
+    and index management (wipe, delete by nickname).
 
     Index schema:
         url             keyword     source URL
@@ -14,14 +14,14 @@ Description:
         embedding       knn_vector  cosine similarity; null if deferred
         title           text        page title from Nutch
         crawled_at      date        last time the crawler visited this URL (updated every crawl)
-        last_changed_at date        last time the chunk content actually changed (null until first change detected)
+        last_changed_at date        last time the chunk content actually changed (null until first change)
         service_nickname keyword    user-defined label
         content_type    keyword     MIME type
         vectorized      boolean     false until LLM API processes the chunk
         source_type     keyword     ingest method (nutch, oai-pmh, rss, api-push)
         content_hash    keyword     sha256 of chunk text; used for idempotent upsert
 
-    Chunk size: 800 tokens
+    Chunk size: 800 words (tiktoken-checked against a 1600-token safety cap)
     Embedding model: nomic-embed-text (768 dimensions)
 """
 # Imports
@@ -47,7 +47,7 @@ _client_lock = threading.Lock()
 # Set once create_index() has confirmed the index exists with the correct
 # settings applied, so repeated calls within the same process (every crawl job
 # funnels through create_index()) skip the redundant put_settings PUT. Reset
-# per-process only — a fresh process re-verifies once, same as _client above.
+# per-process only. A fresh process re-verifies once, same as _client above.
 _index_settings_verified = False
 _index_settings_lock = threading.Lock()
 _enc = tiktoken.get_encoding("cl100k_base")
@@ -92,7 +92,7 @@ def _tls_kwargs():
     Output: dict of OpenSearch TLS kwargs (verify_certs and optionally ca_certs)
     Details:
         Honours the INTERNAL_TLS_VERIFY knob, but only verifies when a CA bundle
-        is also configured — without one, a self-signed internal cert cannot be
+        is also configured - without one, a self-signed internal cert cannot be
         validated, so verifying would break the connection. When verification is
         requested but no CA bundle is set, verification is disabled and a warning
         is logged so the misconfiguration is visible rather than silent.
@@ -135,8 +135,8 @@ def get_client():
                 # Fail fast instead of degrading slowly: a routable-but-dead node
                 # (e.g. a powered-off VM whose subnet is still up) otherwise
                 # triggers the default 4-attempt retry storm (~12s/call). One
-                # attempt under the default 10s timeout keeps search responsive;
-                # transient crawl/index blips are covered by Celery task retries.
+                # attempt under the default 10s timeout keeps search responsive.
+                # Transient crawl/index blips are covered by Celery task retries.
                 max_retries=0,
                 retry_on_timeout=False,
             )
@@ -145,16 +145,16 @@ def get_client():
 
 def create_index(client=None):
     """
-    Input: client — optional OpenSearch client; creates one if not supplied
-    Output: dict — OpenSearch API response body
+    Input: client - optional OpenSearch client; creates one if not supplied
+    Output: dict - OpenSearch API response body
     Details:
         Creates the shse_pages index with full knn_vector schema. If the index
-        already exists the call is a no-op and the existing index is returned.
-        The index is never deleted by this app (wipe_index() only clears
-        documents), so once this process has confirmed max_result_window is
-        applied, it skips re-applying it on every subsequent call — every
-        crawl/incremental/reindex job funnels through _crawl_target_impl,
-        which calls this on every single run.
+        already exists, applies max_result_window when this process has not
+        verified settings yet, then returns. The index is never deleted by this
+        app (wipe_index() only clears documents). After this process has confirmed
+        max_result_window is applied, later calls skip re-applying it. Every
+        crawl, incremental, and reindex job funnels through _crawl_target_impl,
+        which calls this on every run.
     """
     global _index_settings_verified
     if client is None:
@@ -164,7 +164,7 @@ def create_index(client=None):
         if not _index_settings_verified:
             with _index_settings_lock:
                 if not _index_settings_verified:
-                    # Apply max_result_window even to pre-existing indexes — it's a
+                    # Apply max_result_window even to pre-existing indexes. It is a
                     # dynamic setting so no rebuild is required.
                     client.indices.put_settings(
                         index=INDEX_NAME,
@@ -180,7 +180,7 @@ def create_index(client=None):
 
 def _append_safe_chunks(word_list, out):
     """
-    Input: word_list — list of whitespace-split words; out — list to append to
+    Input: word_list - list of whitespace-split words; out - list to append to
     Output: None (appends to out in place)
     Details:
         Recursively halves word_list at the midpoint until each piece is within
@@ -202,13 +202,13 @@ def _append_safe_chunks(word_list, out):
 
 def _chunk_text(text, chunk_size=800, overlap=50):
     """
-    Input: text — string to split;
-           chunk_size — target words per chunk (default 800);
-           overlap — words shared between adjacent chunks (default 50)
+    Input: text - string to split;
+           chunk_size - target words per chunk (default 800);
+           overlap - words shared between adjacent chunks (default 50)
     Output: list of non-empty string chunks
     Details:
         Overlapping word-based chunking. Adjacent chunks share `overlap` words
-        so context is not abruptly cut at chunk boundaries (improves RAG
+        so context is not cut at chunk boundaries (improves RAG
         retrieval quality). Chunk identity depends only on position (chunk_index),
         not content, so the idempotent upsert in index_document works correctly.
         If any chunk exceeds _SAFE_EMBED_TOKENS (measured by tiktoken cl100k_base),
@@ -233,22 +233,104 @@ def _chunk_text(text, chunk_size=800, overlap=50):
     return result
 
 
+def _item_ok(item):
+    """
+    Input: item - dict, one element of an OpenSearch bulk response 'items' list
+    Output: bool - True when the item's HTTP status is 2xx
+    Details: Each item has exactly one key ('index', 'update', 'delete', ...)
+        whose value carries the per-action result, including 'status'.
+    """
+    op = next(iter(item), None)
+    if op is None:
+        return False
+    return 200 <= item[op].get("status", 0) < 300
+
+
+def _bulk_with_retry(client, bulk_body, context, max_attempts=3, backoff_base=1.0):
+    """
+    Input:
+        client       - OpenSearch client
+        bulk_body    - list, alternating action-line/doc-line pairs for client.bulk()
+        context      - str, human-readable label (source URL) used in log lines
+        max_attempts - int, total bulk attempts including the first (default 3)
+        backoff_base - float, seconds; attempt N sleeps backoff_base * 2**(N-1)
+    Output: list of bulk response items, one per action in bulk_body, in original order
+    Details:
+        OpenSearch's bulk() call returns HTTP 200 with per-item status codes even when
+        individual actions fail — e.g. status 429 when a node's bulk queue is full,
+        which happens routinely when a large crawl (thousands of documents) submits
+        one bulk request per page back-to-back. The opensearch-py client does not
+        raise for this; only the top-level `errors` flag signals it, and the previous
+        implementation never checked it, so rejected items were silently counted as
+        indexed. The common case (errors=False) returns the API response's items
+        list unchanged. Once `errors` is true, retries only the action/doc pairs that
+        actually failed, with exponential backoff. Items still failing after
+        max_attempts are logged at ERROR (not raised — one page's write failure must
+        not abort a crawl of thousands of other pages) and returned as-is so the
+        response accurately reflects what was actually written.
+    """
+    import time
+
+    resp = client.bulk(body=bulk_body)
+    if not resp.get("errors"):
+        return resp.get("items", [])
+
+    pair_count = len(bulk_body) // 2
+    items = list(resp.get("items", []))
+    while len(items) < pair_count:
+        items.append({})
+    body_pairs = [(bulk_body[2 * i], bulk_body[2 * i + 1]) for i in range(pair_count)]
+    pending = [i for i in range(pair_count) if not _item_ok(items[i])]
+
+    attempt = 1
+    while pending and attempt < max_attempts:
+        logger.warning(
+            "index_document: %d bulk item(s) failed for %s (attempt %d/%d) — retrying",
+            len(pending), context, attempt, max_attempts,
+        )
+        time.sleep(backoff_base * (2 ** (attempt - 1)))
+        attempt += 1
+        retry_body = []
+        for i in pending:
+            retry_body.extend(body_pairs[i])
+        retry_items = client.bulk(body=retry_body).get("items", [])
+        still_pending = []
+        for slot, i in enumerate(pending):
+            item = retry_items[slot] if slot < len(retry_items) else {}
+            items[i] = item
+            if not _item_ok(item):
+                still_pending.append(i)
+        pending = still_pending
+
+    for i in pending:
+        item = items[i] or {}
+        op = next(iter(item), None)
+        detail = item.get(op, {}) if op else {}
+        logger.error(
+            "index_document: bulk write permanently failed for %s (doc_id=%s) after %d attempt(s) — %s",
+            context, detail.get("_id"), attempt, detail.get("error"),
+        )
+    return items
+
+
 def index_document(url, port, title, crawled_at, service_nickname, content_type, text,
                    embeddings=None, chunk_size=800, overlap=50, source_type=None, client=None):
     """
-    Input: url, port, title, crawled_at, service_nickname, content_type — document metadata;
-           text — full document text to chunk and index;
-           embeddings — optional list of vectors, one per chunk; None triggers deferred path;
-           chunk_size — target words per chunk (default 800);
-           overlap — words shared between adjacent chunks (default 50);
-           source_type — ingest method label (e.g. "nutch", "oai-pmh", "rss", "api-push");
-           client — optional OpenSearch client
-    Output: list of OpenSearch bulk response items, one per written chunk; skipped chunks absent
+    Input: url, port, title, crawled_at, service_nickname, content_type - document metadata;
+           text - full document text to chunk and index;
+           embeddings - optional list of vectors, one per chunk; None triggers deferred path;
+           chunk_size - target words per chunk (default 800);
+           overlap - words shared between adjacent chunks (default 50);
+           source_type - ingest method label (e.g. "nutch", "oai-pmh", "rss", "api-push");
+           client - optional OpenSearch client
+    Output: list of OpenSearch bulk response items, one per written chunk (skipped chunks
+           absent); items that still failed after the retry-with-backoff attempts inside
+           _bulk_with_retry are included as-is with their error detail
     Details:
         Splits text into overlapping word-based chunks via _chunk_text. Document ID is
         sha256(url + chunk_index), making every write an idempotent upsert. Uses mget to
         fetch all existing chunks in one round-trip, then bulk to write all changed chunks
-        in one round-trip, replacing the previous N+1 individual GET/index calls.
+        in one round-trip. Replaces the previous N+1 individual GET/index calls.
         If an existing document with the same content_hash is unchanged, only crawled_at
         is updated. When embeddings is provided, each chunk is stored with its vector and
         vectorized=true. When None (LLM API unavailable), chunks are stored with
@@ -279,7 +361,7 @@ def index_document(url, port, title, crawled_at, service_nickname, content_type,
             src = ex.get("_source", {})
             if (src.get("content_hash") == content_hash
                     and src.get("chunk_algo") == CHUNK_ALGO_VERSION):
-                # Content unchanged — bump crawled_at only via partial update
+                # Content unchanged. Bump crawled_at only via partial update
                 bulk_body.append({"update": {"_index": INDEX_NAME, "_id": doc_id}})
                 bulk_body.append({"doc": {"crawled_at": crawled_at}})
                 continue
@@ -312,15 +394,14 @@ def index_document(url, port, title, crawled_at, service_nickname, content_type,
     if not bulk_body:
         return []
 
-    resp = client.bulk(body=bulk_body)
-    return resp.get("items", [])
+    return _bulk_with_retry(client, bulk_body, context=url)
 
 
 def vector_search(query_embedding, k=10, client=None):
     """
-    Input: query_embedding — list of floats (length EMBEDDING_DIM);
-           k — max results to return (default 10);
-           client — optional OpenSearch client
+    Input: query_embedding - list of floats (length EMBEDDING_DIM);
+           k - max results to return (default 10);
+           client - optional OpenSearch client
     Output: list of hit dicts (each contains _source fields and _score)
     Details:
         Runs a k-NN query against the embedding field using cosine similarity.
@@ -349,16 +430,16 @@ def vector_search(query_embedding, k=10, client=None):
 
 def bm25_search(query, k=10, client=None):
     """
-    Input: query — search string; k — max results to return (default 10);
-           client — optional OpenSearch client
+    Input: query - search string; k - max results to return (default 10);
+           client - optional OpenSearch client
     Output: list of hit dicts (each contains _source fields and _score)
     Details:
         Runs a multi_match best_fields query across `text` and `title` (title
         boosted 2x) with fuzziness=AUTO for typo tolerance. prefix_length=1
         prevents fuzzing the leading character to avoid overly broad matches.
         `collapse` on `url` returns at most one (the top-scoring) chunk per
-        page — a long page is indexed as many chunks sharing one url, and
-        without this every matching chunk would appear as its own result.
+        page. A long page is indexed as many chunks sharing one url.
+        Without this every matching chunk would appear as its own result.
     """
     if client is None:
         client = get_client()
@@ -369,7 +450,7 @@ def bm25_search(query, k=10, client=None):
         "query": {
             "bool": {
                 "should": [
-                    # Exact phrase in title scores highest — prevents fuzzy tokens
+                    # Exact phrase in title scores highest. Prevents fuzzy tokens
                     # (e.g. "America") from floating unrelated pages above the target.
                     {
                         "match_phrase": {
@@ -396,10 +477,10 @@ def bm25_search(query, k=10, client=None):
 
 def get_unvectorized(search_after=None, page_size=100, client=None):
     """
-    Input: search_after — sort value list from the last hit of the previous page
+    Input: search_after - sort value list from the last hit of the previous page
                           (None for the first page);
-           page_size — documents per page (default 100);
-           client — optional OpenSearch client
+           page_size - documents per page (default 100);
+           client - optional OpenSearch client
     Output: list of hit dicts (each contains _id, _source, and sort fields)
     Details:
         Returns a single page of documents where vectorized=false, ordered by
@@ -429,8 +510,8 @@ def get_unvectorized(search_after=None, page_size=100, client=None):
 
 def wipe_index(client=None):
     """
-    Input: client — optional OpenSearch client
-    Output: dict — OpenSearch delete-by-query response (includes 'deleted' count)
+    Input: client - optional OpenSearch client
+    Output: dict - OpenSearch delete-by-query response (includes 'deleted' count)
     Details:
         Deletes all documents from the shse_pages index using a match_all query.
         The index itself is preserved; only its documents are removed.
@@ -444,8 +525,8 @@ def wipe_index(client=None):
 
 def delete_by_nickname(service_nickname, client=None):
     """
-    Input: service_nickname — keyword value to match; client — optional OpenSearch client
-    Output: dict — OpenSearch delete-by-query response (includes 'deleted' count)
+    Input: service_nickname - keyword value to match; client - optional OpenSearch client
+    Output: dict - OpenSearch delete-by-query response (includes 'deleted' count)
     Details:
         Issues a delete-by-query against the term value of the service_nickname
         keyword field. Only documents whose service_nickname matches exactly are
@@ -467,10 +548,10 @@ def delete_by_nickname(service_nickname, client=None):
 
 def delete_stale(service_nickname, run_start, client=None):
     """
-    Input: service_nickname — keyword value identifying the target;
-           run_start — ISO 8601 timestamp string marking the beginning of the crawl run;
-           client — optional OpenSearch client
-    Output: dict — OpenSearch delete-by-query response (includes 'deleted' count)
+    Input: service_nickname - keyword value identifying the target;
+           run_start - ISO 8601 timestamp string marking the beginning of the crawl run;
+           client - optional OpenSearch client
+    Output: dict - OpenSearch delete-by-query response (includes 'deleted' count)
     Details:
         Deletes all documents for a given service_nickname whose crawled_at timestamp
         is strictly before run_start. Call this at the end of a crawl run after all

@@ -137,7 +137,7 @@ def cmd_list_targets(_args):
 
 def cmd_upload_config(args):
     """
-    Input: args.file — path to YAML config file
+    Input: args.file - path to YAML config file
     Output: prints count of persisted targets
     Details:
         Parses the YAML file and replaces all existing crawler targets in MariaDB.
@@ -168,7 +168,7 @@ def cmd_upload_config(args):
 
 def cmd_crawl(args):
     """
-    Input: args.nickname — target nickname to crawl
+    Input: args.nickname - target nickname to crawl
     Output: prints dispatched Celery task ID
     Details:
         Looks up the target in MariaDB and dispatches crawl_target.delay().
@@ -191,7 +191,7 @@ def cmd_crawl(args):
 
 def cmd_crawl_incremental(args):
     """
-    Input: args.nickname — target nickname to crawl incrementally
+    Input: args.nickname - target nickname to crawl incrementally
     Output: prints dispatched Celery task ID
     Details:
         Looks up the target and dispatches crawl_incremental.delay(). Resumes
@@ -236,11 +236,12 @@ def cmd_crawl_all(_args):
 
 def cmd_reindex(args):
     """
-    Input: args.nickname — target nickname to reindex
+    Input: args.nickname. Target nickname to reindex
     Output: prints dispatched Celery task ID
     Details:
         Looks up the target and dispatches reindex_target.delay().
-        Deletes existing OpenSearch docs for the target, then re-crawls.
+        That task runs a fresh crawl. It does not wipe the index first.
+        delete_stale() removes pages this crawl did not visit.
     """
     _load_env()
     app, db = _get_app()
@@ -259,11 +260,12 @@ def cmd_reindex(args):
 
 def cmd_reindex_all(args):
     """
-    Input: args.yes — skip confirmation prompt
+    Input: args.yes. Skip confirmation prompt
     Output: prints dispatched Celery task ID
     Details:
-        Dispatches reindex_all.delay() which wipes the full index then re-crawls
-        all targets. Prompts for confirmation unless --yes is passed.
+        Dispatches reindex_all.delay(). That task fans out one crawl per target.
+        It does not wipe the index first. Prompts for confirmation unless --yes
+        is passed.
     """
     _load_env()
     if not args.yes:
@@ -325,7 +327,7 @@ def cmd_create_index(_args):
 
 def cmd_wipe_index(args):
     """
-    Input: args.yes — skip confirmation prompt
+    Input: args.yes - skip confirmation prompt
     Output: prints count of deleted documents
     Details:
         Deletes all documents from the shse_pages index. The index structure
@@ -348,9 +350,9 @@ def cmd_wipe_index(args):
 
 def cmd_search(args):
     """
-    Input: args.query — search string
-           args.page  — 1-indexed page number (default 1)
-           args.limit — results per page (default 10)
+    Input: args.query - search string
+           args.page  - 1-indexed page number (default 1)
+           args.limit - results per page (default 10)
     Output: prints ranked BM25 results to stdout
     Details:
         Queries the /api/search endpoint and formats results for the terminal.
@@ -467,7 +469,7 @@ def cmd_setup_db(args):
         import getpass
         admin_password = getpass.getpass(f"Password for {admin_user}@{host}: ")
 
-    # --- Phase 1: admin connection — no database selected ---
+    # --- Phase 1: admin connection - no database selected ---
     engine = create_engine(
         f"mysql+pymysql://{admin_user}:{admin_password}@{host}:{port}/",
         isolation_level="AUTOCOMMIT",
@@ -476,7 +478,7 @@ def cmd_setup_db(args):
     try:
         with engine.connect() as conn:
             # Use SQLAlchemy's dialect identifier preparer to quote identifiers safely.
-            # Passwords are bound parameters — SQLAlchemy handles value escaping.
+            # Passwords are bound parameters - SQLAlchemy handles value escaping.
             q = engine.dialect.identifier_preparer.quote
 
             conn.execute(text(
@@ -520,7 +522,7 @@ def cmd_setup_db(args):
 
 def cmd_reset_admin_password(args):
     """
-    Input: args.username — admin username to reset
+    Input: args.username - admin username to reset
     Output: prompts for new password; prints success or error
     Details:
         Server-side recovery tool. Does not require the current password.
@@ -542,7 +544,7 @@ def cmd_reset_admin_password(args):
 
 def cmd_jobs(args):
     """
-    Input: args.limit — max rows to show (default 20)
+    Input: args.limit - max rows to show (default 20)
     Output: prints recent CrawlJob rows
     Details:
         Queries MariaDB for the most recent crawl jobs ordered by started_at desc.

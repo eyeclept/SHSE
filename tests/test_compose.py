@@ -53,9 +53,9 @@ def test_services_have_healthchecks():
     Input: None
     Output: None
     Details:
-        Verifies that every service with a standard probe endpoint has a healthcheck
-        defined.  celery_worker and celery_beat are exempt: Celery workers expose no
-        HTTP/TCP probe; their liveness is monitored via Redis queue depth.
+        Every service with a standard probe endpoint has a healthcheck
+        defined. celery_worker and celery_beat are exempt: Celery workers expose no
+        HTTP/TCP probe. Their liveness is monitored via Redis queue depth.
     """
     with open(COMPOSE_FILE) as f:
         compose = yaml.safe_load(f)

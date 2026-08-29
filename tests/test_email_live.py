@@ -5,7 +5,7 @@ Email:  eyeclept@pm.me
 
 Description:
     Integration tests for Epic 19b (Email Password Recovery) against Mailpit.
-    Mailpit is a local catch-all SMTP server — no email leaves the homelab network.
+    Mailpit is a local catch-all SMTP server. No email leaves the homelab network.
     All tests skip automatically when Mailpit is unreachable so the main suite
     passes in environments without the services VM.
 
@@ -43,7 +43,7 @@ def _mailpit_up() -> bool:
     Input: None
     Output: True if Mailpit's API is reachable; False otherwise
     Details:
-        Called once at module load — sets the skip condition for all @mailpit tests.
+        Called once at module load. Sets the skip condition for all @mailpit tests.
         1-second timeout keeps pytest collection fast when the VM is offline.
     """
     try:
@@ -96,7 +96,7 @@ def smtp_app():
     Input: None
     Output: Flask test app with SQLite and auth routes, no external dependencies
     Details:
-        SMTP host is NOT set in the app config here — each live test patches
+        SMTP host is NOT set in the app config here. Each live test patches
         Config directly so the send_email() helper hits Mailpit.
     """
     from flask_app import db, login_manager, oauth  # noqa: F401
@@ -137,7 +137,7 @@ def test_send_email_delivers_to_mailpit():
     Output: None
     Details:
         Calls send_email() with Config patched to point at Mailpit.
-        Verifies via Mailpit REST API that exactly one message arrived with the
+        Mailpit REST API shows exactly one message arrived with the
         expected recipient and subject.
     """
     _clear_mailpit()
@@ -218,7 +218,7 @@ def test_reset_link_in_email_body(smtp_app):
     Input: smtp_app fixture
     Output: None
     Details:
-        Verifies the email body contains a /reset-password/<token> URL that the
+        The email body contains a /reset-password/<token> URL that the
         user can click to complete the reset flow.
     """
     _clear_mailpit()
@@ -260,7 +260,7 @@ def test_unknown_user_sends_no_email(smtp_app):
     Output: None
     Details:
         POST /forgot-password with an unknown username returns 200 (same as known
-        user — enumeration protection) but delivers no email to Mailpit.
+        user, for enumeration protection) but delivers no email to Mailpit.
     """
     _clear_mailpit()
     client = smtp_app.test_client()

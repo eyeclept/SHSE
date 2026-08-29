@@ -5,8 +5,8 @@ Email: eyeclept@pm.me
 
 Description:
     Integration tests for the live Nutch REST server (port 8081).
-    These tests verify that the actual REST server is up and responding
-    correctly — something the mocked unit tests in test_nutch.py cannot do.
+    These tests check that the live REST server is up and responding.
+    The mocked unit tests in test_nutch.py cannot do this.
 
     Skipped automatically when the Nutch container is not reachable.
     Requires the stack to be running: docker compose up -d
@@ -23,7 +23,7 @@ _NUTCH_BASE = "http://localhost:8081"
 def _nutch_up():
     """
     Input: None
-    Output: bool — True if the Nutch REST server responds
+    Output: bool. True if the Nutch REST server responds.
     """
     try:
         r = requests.get(f"{_NUTCH_BASE}/admin/", timeout=5)
@@ -55,8 +55,8 @@ def test_nutch_admin_version():
     Input: None
     Output: None
     Details:
-        GET /admin/ response must include a nutchVersion field,
-        confirming we are talking to a real NutchServer.
+        GET /admin/ JSON must include startDate and configuration.
+        That confirms the process is a real NutchServer.
     """
     r = requests.get(f"{_NUTCH_BASE}/admin/", timeout=5)
     data = r.json()
@@ -70,7 +70,7 @@ def test_nutch_job_list():
     Output: None
     Details:
         GET /job/ must return a list (may be empty on a fresh stack).
-        This confirms the job management API is functional.
+        This confirms the job management API works.
     """
     r = requests.get(f"{_NUTCH_BASE}/job/", timeout=5)
     assert r.status_code == 200
@@ -83,8 +83,8 @@ def test_nutch_seed_endpoint_reachable():
     Output: None
     Details:
         GET /seed/ must return 200 or 405 (method not allowed for GET,
-        since the endpoint expects POST). Either confirms the endpoint
-        exists and the server is routing correctly.
+        since the endpoint expects POST). Either status confirms the endpoint
+        exists and the server routes the path.
     """
     r = requests.get(f"{_NUTCH_BASE}/seed/", timeout=5)
     assert r.status_code in (200, 405)

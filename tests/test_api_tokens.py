@@ -422,8 +422,8 @@ def test_token_last_used_at_write_is_throttled(app, admin_token):
     Output: last_used_at is written on first use and after the throttle window,
             but NOT on a second auth inside the window
     Details:
-        Finding #14 — last_used_at was committed on every authenticated request.
-        It should only be persisted when the stored value is stale.
+        Finding #14. last_used_at was committed on every authenticated request.
+        Persist it only when the stored value is stale.
     """
     from datetime import datetime, timedelta
     from flask import request

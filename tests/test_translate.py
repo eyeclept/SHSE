@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for task 17f — offline translation answer card.
+    Tests for task 17f: offline translation answer card.
     All Ollama/HTTP calls are mocked with unittest.mock.patch.
     No real network requests are made.
 """

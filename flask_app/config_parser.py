@@ -5,8 +5,8 @@ Email: eyeclept@pm.me
 
 Description:
     YAML crawler configuration parser.
-    Parses the declarative YAML config format, applies defaults inheritance,
-    persists targets to the crawler_targets table, and converts schedule blocks
+    Parses the declarative YAML config format. Applies defaults inheritance.
+    Persists targets to the crawler_targets table. Converts schedule blocks
     to Celery Beat crontab entries.
 
     Target types: service, network, oai-pmh, feed, api-push.
@@ -50,7 +50,7 @@ def _deep_merge(base, override):
 
 def parse_llm_settings(yaml_str):
     """
-    Input:  yaml_str — str, YAML configuration string
+    Input:  yaml_str: str, YAML configuration string
     Output: dict with keys embed_model, gen_model, summary_template (all optional)
     Details:
         Extracts the settings.llm block from the YAML document.
@@ -132,7 +132,13 @@ def to_beat_entry(target):
 
     nickname = target.get("nickname") or target.get("network", "unnamed")
     return {
-        "task": "celery_worker.tasks.crawl.crawl_target",
+        # scheduled_crawl(nickname) resolves the CrawlerTarget by nickname at
+        # run time. crawl_target(target_id) expects the integer primary key —
+        # passing a nickname string there fails db_session.get() before a
+        # CrawlJob row is even created, so the failure is invisible on the
+        # admin dashboard. This was the actual task wired here until 2026-08-26;
+        # every Beat-triggered crawl silently no-op'd from day one.
+        "task": "celery_worker.tasks.crawl.scheduled_crawl",
         "schedule": tab,
         "args": [nickname],
     }
@@ -145,14 +151,13 @@ def persist_targets(yaml_str, parsed_targets, db_session):
         parsed_targets - list[dict], as returned by parse_config
         db_session     - SQLAlchemy session (injectable for tests)
     Output:
-        list[CrawlerTarget] — newly created ORM objects after commit
+        list[CrawlerTarget]: newly created ORM objects after commit
     Details:
         Full replace on upload: every existing row is deleted and one row per
-        resolved target is inserted. To avoid a destructive partial import, all
-        replacement rows are built and validated in memory FIRST; only when the
-        whole set constructs successfully does the delete-then-insert run. A
-        malformed entry therefore raises before anything is deleted, leaving the
-        existing target list intact. yaml_source stores the raw YAML blob;
+        resolved target is inserted. Replacement rows are built and validated
+        in memory first. Only then does the delete-then-insert run.
+        A malformed entry raises before anything is deleted.
+        The existing target list stays intact. yaml_source stores the raw YAML blob.
         schedule_yaml stores the serialised schedule block for the target.
     """
     from flask_app.models.crawler_target import CrawlerTarget
@@ -182,8 +187,8 @@ def persist_targets(yaml_str, parsed_targets, db_session):
             yaml_source=yaml_str,
         ))
 
-    # All rows valid — now mutate. Null target references first to satisfy the
-    # FK constraint (jobs are preserved for audit; target_id becomes NULL),
+    # All rows valid. Now mutate. Null target references first to satisfy the
+    # FK constraint (jobs are preserved for audit. target_id becomes NULL),
     # delete the old set, and insert the validated replacements.
     db_session.query(CrawlJob).filter(CrawlJob.target_id.isnot(None)).update(
         {"target_id": None}, synchronize_session="fetch"

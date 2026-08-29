@@ -19,9 +19,9 @@ from flask_app.services.llm import get_embedding, generate_summary, rewrite_quer
 
 # Functions
 class _FakeRedis:
-    """Minimal in-memory stand-in for redis.Redis's get/setex, used to exercise
-    cached_json's real (non-TESTING-bypassed) read-through path. Same pattern
-    as tests/test_search_service.py's _FakeRedis."""
+    """Minimal in-memory stand-in for redis.Redis get/setex. Exercises
+    cached_json real (non-TESTING-bypassed) read-through path. Same pattern
+    as tests/test_search_service.py _FakeRedis."""
 
     def __init__(self):
         self._store = {}
@@ -225,7 +225,7 @@ def test_get_llm_settings_caches_across_calls():
             Redis read-through path
     Output: the DB is queried only once; both calls return the same dict
     Details:
-        Regression test for the Set-10 efficiency fix — a single search
+        Regression test for the Set-10 efficiency fix. A single search
         request can call _get_llm_settings() up to three times (rewrite_query,
         generate_summary, generate_keywords). Caching the result means only
         the first call reaches the DB.
@@ -312,6 +312,103 @@ def test_generate_summary_uses_db_template():
     prompt = captured["payload"]["messages"][0]["content"]
     assert "chunk one" in prompt
     assert "my query" in prompt
+
+
+def _resp(status_code, json_body=None, headers=None):
+    """
+    Input:  status_code - int HTTP status; json_body - dict for resp.json();
+            headers - dict of response headers (e.g. Retry-After)
+    Output: MagicMock standing in for a single requests.Response
+    Details:
+        Companion to _mock_session, but returns one Response object directly
+        so a test can chain several of them via session.post.side_effect —
+        needed to exercise the 429-then-retry sequence.
+    """
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.headers = headers or {}
+    resp.json.return_value = json_body or {}
+    if status_code >= 400:
+        resp.raise_for_status.side_effect = Exception(f"HTTP {status_code}")
+    else:
+        resp.raise_for_status.return_value = None
+    return resp
+
+
+def test_get_embedding_retries_once_on_429_then_succeeds():
+    """
+    Input:  first post() returns 429 with Retry-After: 0.01, second post()
+            returns 200 with a valid embedding
+    Output: get_embedding waits (bounded, honoring Retry-After) then returns
+            the embedding from the successful retry
+    Details:
+        Regression test for GpuBroker-Proxy's admission-signaling contract:
+        a 429 with Retry-After means "GPU busy, retry me", distinct from a
+        connection failure — must not be treated identically to a dead host.
+    """
+    vector = [0.2] * 768
+    busy = _resp(429, headers={"Retry-After": "0.01"})
+    ok = _resp(200, json_body={"data": [{"embedding": vector}]})
+    session = MagicMock()
+    session.post.side_effect = [busy, ok]
+
+    with patch("flask_app.services.llm.time.sleep") as mock_sleep:
+        result = get_embedding("test text", session=session)
+
+    assert result == vector
+    assert session.post.call_count == 2
+    mock_sleep.assert_called_once_with(0.01)
+
+
+def test_get_embedding_degrades_gracefully_after_second_429():
+    """
+    Input:  both post() calls return 429 (GPU still busy after the one retry)
+    Output: get_embedding returns None (existing degraded path); does not
+            raise, and does not retry a second time (no polling loop)
+    """
+    busy = _resp(429, headers={"Retry-After": "0.01"})
+    busy2 = _resp(429, headers={"Retry-After": "0.01"})
+    session = MagicMock()
+    session.post.side_effect = [busy, busy2]
+
+    with patch("flask_app.services.llm.time.sleep"):
+        result = get_embedding("test text", session=session)
+
+    assert result is None
+    assert session.post.call_count == 2
+
+
+def test_post_respecting_429_caps_wait_at_max():
+    """
+    Input:  Retry-After header far exceeding _MAX_429_RETRY_WAIT_S
+    Output: the actual sleep is capped at _MAX_429_RETRY_WAIT_S, not the
+            full header value — a misbehaving/huge header must not pin a
+            Flask request-handling thread open indefinitely
+    """
+    from flask_app.services.llm import _post_respecting_429, _MAX_429_RETRY_WAIT_S
+
+    busy = _resp(429, headers={"Retry-After": "600"})
+    ok = _resp(200, json_body={})
+    session = MagicMock()
+    session.post.side_effect = [busy, ok]
+
+    with patch("flask_app.services.llm.time.sleep") as mock_sleep:
+        resp = _post_respecting_429(session, "http://x/embeddings", {}, timeout=(3, 30))
+
+    assert resp is ok
+    mock_sleep.assert_called_once_with(_MAX_429_RETRY_WAIT_S)
+
+
+def test_parse_retry_after_seconds_and_invalid():
+    """
+    Input:  a plain delta-seconds string, an unparseable string, and None
+    Output: float seconds, None, None respectively
+    """
+    from flask_app.services.llm import _parse_retry_after
+
+    assert _parse_retry_after("3.0") == pytest.approx(3.0)
+    assert _parse_retry_after("not-a-number-or-date") is None
+    assert _parse_retry_after(None) is None
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Flask application factory. Initialises extensions and registers blueprints.
+    Flask application factory. Initializes extensions and registers blueprints.
 """
 # Imports
 import hashlib
@@ -30,8 +30,8 @@ migrate = Migrate()
 oauth = OAuth()
 csrf = CSRFProtect()
 
-# Throttle window (seconds) for persisting ApiToken.last_used_at — avoids a DB
-# write on every authenticated API request.
+# Throttle window (seconds) for persisting ApiToken.last_used_at.
+# Avoids a DB write on every authenticated API request.
 _TOKEN_LAST_USED_THROTTLE = 60
 
 # SECRET_KEY values that must never sign real session cookies: the empty string,
@@ -40,8 +40,8 @@ _TOKEN_LAST_USED_THROTTLE = 60
 _WEAK_SECRET_KEYS = {"", "change-me", "change-me-to-a-long-random-string"}
 
 # Hosts treated as local-only. A passwordless Redis bound to one of these is a
-# development convenience; a passwordless Redis on any other (network-reachable)
-# host is an unauthenticated broker/cache and is refused at startup.
+# development convenience. A passwordless Redis on any other network-reachable
+# host is an unauthenticated broker or cache and is refused at startup.
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
 
 
@@ -66,9 +66,9 @@ def is_loopback() -> bool:
     Input:  None (reads Flask request context)
     Output: True when the request originates from the loopback interface
     Details:
-        Used as exempt_when on rate-limited routes.  All external traffic
-        arrives via Nginx (which is not on loopback), so only internal
-        callers — test runners, CLI, container-to-container — are exempted.
+        Used as exempt_when on rate-limited routes. All external traffic
+        arrives via Nginx, which is not on loopback. Only internal callers
+        (test runners, CLI, container-to-container) are exempted.
     """
     return get_remote_address() in ("127.0.0.1", "::1")
 
@@ -95,8 +95,8 @@ def load_user_from_request(request):
     Output: User if valid Bearer token; None to fall back to session auth
     Details:
         Authenticates API requests via Bearer token without creating a session.
-        Checks api.enabled system setting; skips token auth if disabled.
-        Updates last_used_at on each successful auth.
+        Checks the api.enabled system setting. Skips token auth if disabled.
+        Updates last_used_at when the stored value is older than the throttle window.
     """
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer shse_"):
@@ -137,16 +137,16 @@ def create_app():
     Input: None
     Output: Flask app instance
     Details:
-        Creates and configures the Flask application, initialises extensions,
-        and registers the auth, search, and admin blueprints.
+        Creates and configures the Flask application. Initializes extensions.
+        Registers the auth, search, admin, and api blueprints.
     """
     app = Flask(__name__)
     app.config.from_object("flask_app.config.Config")
 
     # Refuse to boot outside testing with a missing or placeholder SECRET_KEY.
-    # A known signing key lets anyone forge session cookies, which is a direct
-    # privilege-escalation path (an attacker can mint an admin session). Failing
-    # fast here turns a silent insecure default into an obvious deploy error.
+    # A known signing key lets anyone forge session cookies.
+    # That is a direct privilege-escalation path: an attacker can mint an admin session.
+    # Failing fast here turns a silent insecure default into an obvious deploy error.
     _secret = app.config.get("SECRET_KEY", "")
     if not app.testing and _secret in _WEAK_SECRET_KEYS:
         raise RuntimeError(
@@ -157,7 +157,7 @@ def create_app():
         )
 
     # Refuse to boot outside testing when Redis is network-reachable but has no
-    # password. Redis is the Celery broker, so an unauthenticated, LAN-reachable
+    # password. Redis is the Celery broker. An unauthenticated LAN-reachable
     # instance lets anyone inject tasks (code execution on the worker), read the
     # cache, or flush data. A blank password is allowed only for a loopback bind
     # (development). Pair with --requirepass in docker-compose.services.yml.
@@ -187,13 +187,12 @@ def create_app():
     app.config.setdefault("PERMANENT_SESSION_LIFETIME", timedelta(hours=24))
 
     # Attach the rotating file handler once per process. create_app() can run
-    # more than once (the test suite; a Celery worker rebuilding its app), and
-    # without this guard each call stacked another handler on the root logger —
-    # every log line written N times, file handles leaked, rotation churned.
-    # Log directory defaults to <repo>/logs but can be overridden with SHSE_LOG_DIR
-    # so a process that cannot write the default path (e.g. the host user running
-    # the test suite against a root-owned container log on the app VM) can point it
-    # at a writable location instead of failing on handler construction.
+    # more than once (the test suite, or a Celery worker rebuilding its app).
+    # Without this guard each call stacked another handler on the root logger.
+    # Every log line was written N times, file handles leaked, and rotation churned.
+    # Log directory defaults to <repo>/logs but can be overridden with SHSE_LOG_DIR.
+    # A process that cannot write the default path can point it at a writable location.
+    # Example: the host user running the test suite against a root-owned container log.
     log_dir = os.environ.get("SHSE_LOG_DIR") or os.path.join(os.path.dirname(__file__), "..", "logs")
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.abspath(os.path.join(log_dir, "flask.log"))
@@ -247,10 +246,10 @@ def create_app():
     app.register_blueprint(api_bp)
     csrf.exempt(api_bp)
 
-    # No default admin is seeded. A fixed admin/admin account is a standing,
-    # network-reachable foothold until an operator changes it. Instead, the first
-    # run is handled by the /setup flow: when the user table is empty, the login
-    # route funnels to /setup so an operator interactively creates the initial
+    # No default admin is seeded. A fixed admin/admin account is a standing
+    # network-reachable foothold until an operator changes it. The first
+    # run is handled by the /setup flow. When the user table is empty, the login
+    # route sends the operator to /setup. The operator creates the initial
     # admin with their own credentials (see flask_app/routes/auth.py:login/setup).
 
     return app

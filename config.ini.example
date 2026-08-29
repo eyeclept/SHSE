@@ -42,6 +42,13 @@ query_rewrite   = false
 ; Set to true to enable CPU embedding fallback (requires sentence-transformers)
 cpu_fallback    = false
 
+[needle]
+; Epic 38 answer-card gate/tool-call pipeline -- dedicated container, not
+; this app's own process. Leave enabled=false until the container is
+; deployed and reachable (see ~/Documents/Code/Docker/Needle/).
+api_base = http://YOUR_NEEDLE_HOST:8791
+enabled  = false
+
 [stardict]
 ; Path to StarDict dictionary files inside the container
 dict_path = /app/dicts

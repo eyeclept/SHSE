@@ -5,8 +5,8 @@ Email: eyeclept@pm.me
 
 Description:
     Tests for cli.py. Each command function is tested directly (not via subprocess)
-    to validate output, exit codes, and downstream calls without requiring a running
-    Docker stack. DB-backed commands use an in-memory SQLite fixture. Network calls
+    to check output, exit codes, and downstream calls. No running Docker stack.
+    DB-backed commands use an in-memory SQLite fixture. Network calls
     (OpenSearch, Redis, Flask API, MariaDB admin) are mocked.
 """
 # Imports

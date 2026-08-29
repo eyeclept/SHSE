@@ -58,7 +58,7 @@ _RE_NWS_WIND = re.compile(r"(\d+)\s+mph$", re.IGNORECASE)
 # Functions
 def detect_weather_query(q: str) -> bool:
     """
-    Input: q — raw search query string
+    Input: q, raw search query string
     Output: True if the query contains a weather keyword
     """
     return bool(_WEATHER_KEYWORDS.search(q))
@@ -276,7 +276,7 @@ def _format_weather(result: dict) -> str:
 
 def build_weather_card(q: str) -> tuple:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
         Entry point for the inline dispatcher. Detects, fetches, and returns

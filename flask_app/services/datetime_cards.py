@@ -83,7 +83,7 @@ _NAMED_DATES = {
 # Functions
 def get_current_time(ntp_server: Optional[str] = None) -> datetime:
     """
-    Input: ntp_server — optional NTP host string
+    Input: ntp_server - optional NTP host string
     Output: current datetime in local timezone
     Details:
         If ntp_server is set and ntplib is available, queries NTP for accurate
@@ -103,10 +103,10 @@ def get_current_time(ntp_server: Optional[str] = None) -> datetime:
 
 def _parse_date_string(text: str) -> Optional[date]:
     """
-    Input: text — human-readable date string
+    Input: text - human-readable date string
     Output: date object or None
     Details:
-        Tries dateutil.parser.parse first; falls back to named date resolution.
+        Tries dateutil.parser.parse first. Falls back to named date resolution.
         Strips trailing punctuation and noise words before parsing.
     """
     text = text.strip().rstrip("?.")
@@ -134,8 +134,8 @@ def _parse_date_string(text: str) -> Optional[date]:
 
 def detect_date_query(q: str) -> Optional[dict]:
     """
-    Input: q — raw search query string
-    Output: dict {intent, date, label} or None
+    Input: q - raw search query string
+    Output: dict with intent, label, and date or year, or None
     Details:
         Matches date/time query patterns and returns a structured query dict.
         Returns None when the query does not match any supported pattern.
@@ -178,7 +178,7 @@ def detect_date_query(q: str) -> Optional[dict]:
 
 def resolve_date_query(query: dict) -> dict:
     """
-    Input: query — dict from detect_date_query
+    Input: query - dict from detect_date_query
     Output: dict {label, body, source}
     Details:
         Computes the answer for the matched intent and returns a human-readable
@@ -243,7 +243,7 @@ def resolve_date_query(query: dict) -> dict:
 
 def build_datetime_card(q: str) -> tuple:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
         Entry point for the inline dispatcher. Detects, resolves, and returns

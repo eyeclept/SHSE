@@ -5,8 +5,8 @@ Email: eyeclept@pm.me
 
 Description:
     Tests for Epic 15 (MCP Server): search_lab tool, server startup,
-    docker-compose optional service syntax. No live stack required —
-    all OpenSearch calls are mocked.
+    docker-compose optional service syntax. No live stack required.
+    All OpenSearch calls are mocked.
 """
 # Imports
 import asyncio
@@ -21,8 +21,8 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 # Globals
-# Resolve the repo root from this file's location so the compose tests work from
-# any checkout (local dev, the app VM's ~/shse, CI) — not just one developer's path.
+# Resolve the repo root from this file so the compose tests work from
+# any checkout (local dev, the app VM ~/shse, CI). Not one developer path.
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -95,7 +95,7 @@ def test_search_lab_does_not_block_event_loop():
            run search_lab concurrently with a coroutine that ticks every
            20ms for 0.3s
     Output: total wall time is close to max(0.3, 0.3) ~= 0.3s, not their sum
-            ~= 0.6s — proving the blocking OpenSearch call runs off the
+            ~= 0.6s. The blocking OpenSearch call runs off the
             event loop thread (via asyncio.to_thread) instead of blocking it
     """
     from mcp_server.main import _mcp
@@ -147,12 +147,12 @@ def test_mcp_server_lists_search_lab_tool():
 
 # ── Real HTTP/ASGI transport ──────────────────────────────────────────────
 #
-# The tests above call _mcp.call_tool()/_run_bm25() directly, in-process —
-# they never route a request through the mounted ASGI app the way a real MCP
+# The tests above call _mcp.call_tool()/_run_bm25() directly, in-process.
+# They never route a request through the mounted ASGI app the way a real MCP
 # client does, so they cannot catch bugs in how the app is wired together
 # (e.g. a sub-app lifespan never starting its session manager, or the mount
-# path not matching what's documented). This test drives the actual `app`
-# object through httpx's ASGITransport, exercising the full streamable-HTTP
+# path not matching what is documented). This test drives the actual `app`
+# object through httpx ASGITransport. It exercises the full streamable-HTTP
 # protocol stack: lifespan startup, session negotiation, and the documented
 # endpoint path.
 
@@ -172,11 +172,11 @@ def test_search_lab_via_real_asgi_transport():
 
         The /health assertion lives in this test, not a standalone one,
         because FastMCP's StreamableHTTPSessionManager.run() may only be
-        entered once per process ("can only be called once per instance") —
-        a second independent `async with mcp_app.router.lifespan_context(...)`
+        entered once per process ("can only be called once per instance").
+        A second independent `async with mcp_app.router.lifespan_context(...)`
         elsewhere in this module would collide with this one. The negative
         case (test_health_reports_error_when_mcp_lifespan_not_wired below)
-        doesn't hit this, since it monkeypatches the lifespan to a no-op
+        does not hit this, since it monkeypatches the lifespan to a no-op
         instead of using the real singleton.
     """
     from mcp_server.main import app as mcp_app
@@ -214,20 +214,20 @@ def test_search_lab_via_real_asgi_transport():
 
 # ── /health as a real regression detector ─────────────────────────────────
 #
-# The original /health handler was `return {"status": "ok"}` unconditionally
-# — it proved the process was up but nothing about the mounted MCP transport,
-# which is exactly how MCP-001 (lifespan never wired, every real tool call
-# 500ing) shipped without the container healthcheck ever noticing. /health
-# now performs a real (lightweight — no OpenSearch/search_lab involved)
+# The original /health handler was `return {"status": "ok"}` unconditionally.
+# It proved the process was up but nothing about the mounted MCP transport.
+# That is how MCP-001 (lifespan never wired, every real tool call
+# 500ing) shipped without the container healthcheck noticing. /health
+# now performs a real (lightweight, no OpenSearch/search_lab involved)
 # session handshake against the mounted app. The "ok" case is asserted
-# above (inside test_search_lab_via_real_asgi_transport's lifespan scope —
-# see that test's docstring for why); this test proves the other side: it
-# actually reports failure when the wiring is broken.
+# above (inside test_search_lab_via_real_asgi_transport lifespan scope.
+# See that test docstring for why). This test proves the other side: it
+# reports failure when the wiring is broken.
 
 def test_health_reports_error_when_mcp_lifespan_not_wired():
     """
     Input: GET /health with the outer app's lifespan monkeypatched to a
-           no-op — simulating the exact MCP-001 regression (the mounted
+           no-op, simulating the exact MCP-001 regression (the mounted
            sub-app's session manager never starts) without needing to edit
            source
     Output: 503 {"status": "error"}, not the old unconditional "ok"
@@ -295,7 +295,7 @@ def test_app_vm_compose_config_valid_without_mcp_profile():
     Output: exits 0; mcp_server absent from default services
     Details:
         docker-compose.app.yml is the actual App VM deployment file (see
-        Assist/vm_layout.md) — separate from the single-host docker-compose.yml
+        Assist/vm_layout.md). Separate from the single-host docker-compose.yml
         covered above. mcp_server must stay opt-in there too.
     """
     result = subprocess.run(

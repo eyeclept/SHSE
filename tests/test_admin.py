@@ -126,9 +126,9 @@ def test_dashboard_redirects_unauthenticated(client):
 def test_dashboard_renders_for_admin(admin_client):
     """
     Input: GET /admin/ as admin with mocked health and OS
-    Output: 200 HTML containing 'Overview'; index stats come from a single
+    Output: 200 HTML containing 'Overview'. Index stats come from one
         OpenSearch search() call, not a count() plus two search() calls
-        (regression for the 36.4 Set 4 audit finding — see
+        (regression for the 36.4 Set 4 audit finding. See
         Assist/audits/efficiency/04-admin-console/).
     """
     mc = MagicMock()
@@ -236,10 +236,10 @@ def test_jobs_page_lists_crawl_jobs(app, admin_client):
 def test_jobs_filter_tabs_return_200(app, admin_client):
     """
     Input: GET /admin/jobs?status=<tab> for each UI tab name
-    Output: 200 for all tabs — regression for BF-2 (filter-after-limit 500)
+    Output: 200 for all tabs. Regression for BF-2 (filter-after-limit 500)
     Details:
         Before the fix, filter() called after limit() raised
-        sqlalchemy.exc.InvalidRequestError → 500 on every non-"all" tab.
+        sqlalchemy.exc.InvalidRequestError, then 500 on every non-"all" tab.
     """
     from flask_app.models.crawler_target import CrawlerTarget
     from flask_app.models.crawl_job import CrawlJob
@@ -286,7 +286,7 @@ def test_jobs_status_translated_to_ui_names(app, admin_client):
 def test_jobs_htmx_partial_filter_tabs_return_200(app, admin_client):
     """
     Input: GET /admin/jobs/_table?status=<tab> for each UI tab
-    Output: 200 — ensures the HTMX polling endpoint is also fixed (BF-2)
+    Output: 200. Confirms the HTMX polling endpoint is also fixed (BF-2)
     """
     for tab in ("all", "queued", "running", "done", "failed"):
         r = admin_client.get(f"/admin/jobs/_table?status={tab}")
@@ -493,10 +493,10 @@ def _select_count_for_tokens_page(app, client, token_count):
 def test_tokens_page_lists_usernames_without_n_plus_one(app, admin_client):
     """
     Input: GET /admin/tokens with 1 token vs. 5 tokens for different owners
-    Output: 200 HTML listing each token's owner username; the SELECT count
-        is identical at both token volumes, proving the ApiToken query's
-        eager-loaded .user (selectinload) replaced the old per-row load
-        (regression for the N+1 found in the 36.4 Set 4 audit — see
+    Output: 200 HTML listing each token owner username. The SELECT count
+        is the same at both token volumes. That shows the ApiToken query
+        eager-loads .user (selectinload) instead of the old per-row load
+        (regression for the N+1 found in the 36.4 Set 4 audit. See
         Assist/audits/efficiency/04-admin-console/).
     """
     r_small, count_small = _select_count_for_tokens_page(app, admin_client, 1)
@@ -515,9 +515,9 @@ def test_tokens_page_lists_usernames_without_n_plus_one(app, admin_client):
 def test_config_get_batches_system_setting_lookups(app, admin_client):
     """
     Input: GET /admin/config
-    Output: 200; exactly one SELECT against system_settings, not one per
+    Output: 200. Exactly one SELECT against system_settings, not one per
         setting key (regression for the 4x single-PK-lookup finding in the
-        36.4 Set 4 audit — see Assist/audits/efficiency/04-admin-console/).
+        36.4 Set 4 audit. See Assist/audits/efficiency/04-admin-console/).
     """
     from sqlalchemy import event
 
@@ -623,8 +623,8 @@ def test_job_logs_redirects_unauthenticated(client):
     Input:  GET /admin/jobs/1/logs without a session
     Output: 302 redirect to login (no traceback leaked)
     Details:
-        30f #4 — crawl-job logs/tracebacks are admin-only. The previously
-        unauthenticated /api/jobs/<id>/logs duplicate was removed; the only
+        30f #4. Crawl-job logs and tracebacks are admin-only. The old
+        unauthenticated /api/jobs/<id>/logs duplicate was removed. The only
         logs endpoint now lives behind @admin_required.
     """
     r = client.get("/admin/jobs/1/logs")
@@ -644,10 +644,10 @@ def test_job_logs_forbidden_for_non_admin(user_client):
 def test_unauthenticated_api_job_logs_route_removed(client):
     """
     Input:  GET /api/jobs/1/logs (the old unauthenticated duplicate)
-    Output: 404 — the leaky route no longer exists
+    Output: 404. The leaky route no longer exists
     Details:
-        30f #4 — confirms the enumerable, unauthenticated traceback endpoint
-        is gone rather than merely gated, so it cannot leak even by accident.
+        30f #4. Confirms the enumerable, unauthenticated traceback endpoint
+        is gone rather than only gated. It cannot leak even by accident.
     """
     r = client.get("/api/jobs/1/logs")
     assert r.status_code == 404
@@ -658,9 +658,9 @@ def test_healthz_returns_ok_without_auth(client):
     Input:  GET /api/healthz with no session
     Output: 200 "ok"
     Details:
-        30f #10 — cheap liveness route for the container healthcheck. Must return
-        200 so `curl -fsS` passes when the app serves, and (being a real route)
-        a broken app returning 5xx makes the healthcheck fail.
+        30f #10. Cheap liveness route for the container healthcheck. Must return
+        200 so `curl -fsS` passes when the app serves. A real route means
+        a broken app that returns 5xx makes the healthcheck fail.
     """
     r = client.get("/api/healthz")
     assert r.status_code == 200

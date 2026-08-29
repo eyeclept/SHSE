@@ -5,7 +5,7 @@ Email: eyeclept@pm.me
 
 Description:
     Unit tests for flask_app/services/dork_parser.py.
-    No live services required — pure parsing logic.
+    No live services required. Pure parsing logic.
 """
 import pytest
 from flask_app.services.dork_parser import parse_dorks, has_dorks

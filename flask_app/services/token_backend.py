@@ -22,11 +22,9 @@ import threading
 logger = logging.getLogger(__name__)
 
 # Process-wide cache for the local HMAC signing key, mirroring
-# services/cache.py's get_redis() lazy-singleton-with-lock pattern. The key never
-# rotates at runtime today (rotation is VaultTransitBackend's job, not implemented
-# yet), so once read it is valid for the life of the process — no TTL needed.
-_local_hmac_key = None
-_local_hmac_key_lock = threading.Lock()
+# services/cache.py get_redis() lazy-singleton-with-lock pattern. The key never
+# rotates at runtime today (rotation is VaultTransitBackend job, not implemented
+# yet). Once read it is valid for the life of the process. No TTL needed.
 
 
 # Functions
@@ -42,7 +40,7 @@ class TokenBackend(abc.ABC):
     @abc.abstractmethod
     def hmac(self, raw_token: str) -> str:
         """
-        Input:  raw_token — plaintext token string
+        Input:  raw_token - plaintext token string
         Output: hex-encoded HMAC-SHA256 digest
         Details:
             Produces a deterministic hex string from raw_token using the
@@ -52,8 +50,8 @@ class TokenBackend(abc.ABC):
     @abc.abstractmethod
     def verify(self, raw_token: str, stored_hash: str) -> bool:
         """
-        Input:  raw_token   — plaintext token string presented by the caller
-                stored_hash — hex HMAC-SHA256 stored in the database
+        Input:  raw_token   - plaintext token string presented by the caller
+                stored_hash - hex HMAC-SHA256 stored in the database
         Output: True if the hashes match; False otherwise
         Details:
             Must use a timing-safe comparison (hmac.compare_digest) to prevent
@@ -69,7 +67,7 @@ class LocalBackend(TokenBackend):
         The HMAC key is stored in SystemSetting under "api.hmac_key".
         If the key is absent it is generated with secrets.token_urlsafe(32)
         and persisted immediately.  The key is cached process-wide (module-level
-        _local_hmac_key, not per-instance — get_backend() returns a fresh
+        _local_hmac_key, not per-instance - get_backend() returns a fresh
         LocalBackend() every call) after the first read, so it costs at most one
         DB round-trip per process instead of one per call.
     """
@@ -106,7 +104,7 @@ class LocalBackend(TokenBackend):
 
     def hmac(self, raw_token: str) -> str:
         """
-        Input:  raw_token — plaintext token string
+        Input:  raw_token - plaintext token string
         Output: lowercase hex HMAC-SHA256 digest string (64 chars)
         Details:
             Uses hmac.new with the SystemSetting key and SHA-256.
@@ -116,8 +114,8 @@ class LocalBackend(TokenBackend):
 
     def verify(self, raw_token: str, stored_hash: str) -> bool:
         """
-        Input:  raw_token   — plaintext token string
-                stored_hash — 64-char hex digest from the database
+        Input:  raw_token   - plaintext token string
+                stored_hash - 64-char hex digest from the database
         Output: True if token matches stored_hash; False otherwise
         Details:
             Computes a fresh HMAC and compares with hmac.compare_digest for
@@ -138,9 +136,9 @@ class VaultTransitBackend(TokenBackend):
             POST /v1/transit/hmac/shse-tokens
             Body: {"input": base64(raw_token)}
         The app authenticates to Vault via AppRole using environment variables:
-            VAULT_ADDR       — base URL of the Vault server
-            VAULT_ROLE_ID    — AppRole role_id
-            VAULT_SECRET_ID  — AppRole secret_id
+            VAULT_ADDR       - base URL of the Vault server
+            VAULT_ROLE_ID    - AppRole role_id
+            VAULT_SECRET_ID  - AppRole secret_id
         A short-lived Vault token is obtained in _get_vault_token() and cached
         until it expires, then refreshed automatically.
     """
@@ -161,7 +159,7 @@ class VaultTransitBackend(TokenBackend):
 
     def _transit_hmac(self, raw_token: str) -> str:
         """
-        Input:  raw_token — plaintext token string
+        Input:  raw_token - plaintext token string
         Output: hex digest returned by the Vault Transit endpoint
         Details:
             POSTs base64-encoded token to /v1/transit/hmac/shse-tokens.
@@ -174,7 +172,7 @@ class VaultTransitBackend(TokenBackend):
 
     def hmac(self, raw_token: str) -> str:
         """
-        Input:  raw_token — plaintext token string
+        Input:  raw_token - plaintext token string
         Output: hex HMAC digest from Vault Transit
         Details:
             Delegates to _transit_hmac().  NOT YET IMPLEMENTED.
@@ -186,8 +184,8 @@ class VaultTransitBackend(TokenBackend):
 
     def verify(self, raw_token: str, stored_hash: str) -> bool:
         """
-        Input:  raw_token   — plaintext token string
-                stored_hash — hex digest from the database
+        Input:  raw_token   - plaintext token string
+                stored_hash - hex digest from the database
         Output: True if token matches stored_hash
         Details:
             NOT YET IMPLEMENTED.

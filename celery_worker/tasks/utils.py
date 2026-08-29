@@ -13,10 +13,10 @@ import threading
 # Globals
 logger = logging.getLogger(__name__)
 
-# One Flask app per worker process. create_app() is expensive (registers all
-# blueprints, runs default-admin seeding, and attaches a RotatingFileHandler to
-# the root logger) and was previously rebuilt on every task, leaking a log
-# handler each time. Build it once and reuse it.
+# One Flask app per worker process. create_app() is expensive: it registers
+# blueprints, seeds the default admin, and attaches a RotatingFileHandler to
+# the root logger. Rebuilding it on every task leaked a log handler each time.
+# Build it once and reuse it.
 _app = None
 _app_lock = threading.Lock()
 
@@ -25,11 +25,11 @@ _app_lock = threading.Lock()
 def _build_app_context():
     """
     Input: None
-    Output: (Flask app, db) — used by tasks when no injected session
+    Output: (Flask app, db). Tasks use this when no session is injected.
     Details:
-        Returns a process-wide singleton Flask app (built once via create_app)
-        plus the shared db handle. Thread-safe via double-checked locking.
-        Deferred import avoids circular import at module load time.
+        Returns a process-wide singleton Flask app from create_app, plus db.
+        Thread-safe via double-checked locking.
+        Deferred import avoids a circular import at module load time.
     """
     global _app
     from flask_app import db as _db

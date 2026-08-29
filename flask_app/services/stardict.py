@@ -68,7 +68,7 @@ _POS_NAMES = {
     "v. and n.": "verb & noun",
 }
 
-# Grammatical form-table lines — not real definitions
+# Grammatical form-table lines - not real definitions
 _RE_FORMS_LINE = re.compile(
     r'^(?:inf\.|pres\.|imp\.|subj\.|pret\.|pa\.\s|pa,\s|pt\.|pp\.\s|pple\.|'
     r'past\s|Forms?:|α\.|β\.|γ\.|'
@@ -86,7 +86,7 @@ _MAX_DEFS     = 5
 # Functions
 def detect_definition_query(q: str) -> Optional[str]:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: extracted word if "define <word>" or "<word> definition", else None
     """
     q = q.strip()
@@ -197,7 +197,7 @@ def _extract_pos(header_line: str) -> tuple:
 
 def parse_oed_entry(raw: str) -> dict:
     """
-    Input: raw — full OED StarDict entry (Pango XML markup)
+    Input: raw - full OED StarDict entry (Pango XML markup)
     Output: structured dict:
         {
           "headword": str,
@@ -252,7 +252,7 @@ def parse_oed_entry(raw: str) -> dict:
         # Bootstrap single-section entries on the first <b> header line.
         # Entries like "algebra" have no <abr> tag; entries like "boycott"
         # or "Schadenfreude" have <abr> but no coloured section marker.
-        # Exclude <b><c c=...> lines — those are coloured inline spans, not headers.
+        # Exclude <b><c c=...> lines - those are coloured inline spans, not headers.
         if not has_sections and cur_section is None:
             if line.startswith("<b>") and not line.startswith("<b><c c="):
                 pos_abbr, pos_full = _extract_pos(line)
@@ -331,7 +331,7 @@ def parse_oed_entry(raw: str) -> dict:
 
 class StarDictReader:
     """
-    Input: stem — Path stem (no extension) for a StarDict dictionary
+    Input: stem - Path stem (no extension) for a StarDict dictionary
     Output: lookup(word) -> str | None,  lookup_raw(word) -> str | None
     Details:
         Loads .idx once on first use. Each lookup uses gzip.open().seek().
@@ -407,7 +407,7 @@ class StarDictReader:
 class OedReader:
     """
     Input: None (uses module-level OED P1 + P2 path constants)
-    Output: lookup/lookup_raw — tries P1 first, then P2
+    Output: lookup/lookup_raw - tries P1 first, then P2
     """
 
     def __init__(self) -> None:
@@ -445,7 +445,7 @@ def get_oed_reader() -> OedReader:
 
 def build_definition_card(q: str) -> tuple:
     """
-    Input: q — raw search query
+    Input: q - raw search query
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
         Detects definition queries, looks up OED, parses markup into

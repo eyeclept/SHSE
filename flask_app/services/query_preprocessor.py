@@ -8,13 +8,13 @@ Description:
     they reach the search backend.
 
     Pipeline order (each function is independently callable):
-        strip_preamble  — remove leading natural-language filler
-        normalize       — lowercase, collapse whitespace, strip punctuation
-        strip_stopwords — remove common function words
-        expand_synonyms — add domain synonyms from config/synonyms.yaml
+        strip_preamble  remove leading natural-language filler
+        normalize       lowercase, collapse whitespace, strip punctuation
+        strip_stopwords remove common function words
+        expand_synonyms add domain synonyms from config/synonyms.yaml
 
-    All functions accept and return plain str. No external dependencies;
-    uses stdlib re and yaml (already in requirements.txt).
+    All functions accept and return plain str. Uses stdlib re and the yaml
+    package (already in requirements.txt).
 """
 # Imports
 import logging
@@ -67,11 +67,11 @@ _synonym_cache = None
 # Functions
 def strip_preamble(query: str) -> str:
     """
-    Input:  query — raw user query string
+    Input:  query - raw user query string
     Output: query with leading natural-language preamble removed
     Details:
         Applies a single regex pass anchored at the start of the string.
-        Only the longest matching prefix is stripped; the rest is returned
+        Only the longest matching prefix is stripped. The rest is returned
         unchanged. If no preamble is found the input is returned as-is.
     """
     stripped = _PREAMBLE_RE.sub("", query.lstrip(), count=1).strip()
@@ -80,13 +80,13 @@ def strip_preamble(query: str) -> str:
 
 def normalize(query: str) -> str:
     """
-    Input:  query — string to normalise
+    Input:  query - string to normalise
     Output: lowercased, single-spaced, punctuation-stripped string
     Details:
-        Lowercases the entire string; strips characters that are neither
+        Lowercases the entire string. Strips characters that are neither
         alphanumeric, space, hyphen, nor apostrophe (Unicode-aware word
-        chars are preserved via \\w); collapses runs of whitespace to a
-        single space; strips leading/trailing whitespace.
+        chars are preserved via \\w). Collapses runs of whitespace to a
+        single space. Strips leading and trailing whitespace.
     """
     lowered = query.lower()
     stripped = _NORMALIZE_STRIP_RE.sub(" ", lowered)
@@ -95,7 +95,7 @@ def normalize(query: str) -> str:
 
 def strip_stopwords(query: str) -> str:
     """
-    Input:  query — normalised query string
+    Input:  query - normalised query string
     Output: query with stopword tokens removed
     Details:
         Splits on whitespace, removes tokens present in STOPWORDS, and
@@ -143,15 +143,15 @@ def _load_synonyms() -> dict:
 def expand_synonyms(query: str, synonym_map: dict | None = None) -> str:
     """
     Input:
-        query       — preprocessed query string
-        synonym_map — optional dict{term: set{synonyms}} for test injection;
-                      when None the config/synonyms.yaml groups are used
+        query       - preprocessed query string
+        synonym_map - optional dict{term: set{synonyms}} for test injection.
+                      When None the config/synonyms.yaml groups are used
     Output: query string with synonym terms appended (space-separated)
     Details:
         For each token in the query, looks up synonyms and appends any that
         are not already present in the query. Tokens are compared
-        case-insensitively. Original token order and casing are preserved;
-        synonyms are appended lowercased. When the synonym map is empty
+        case-insensitively. Original token order and casing are preserved.
+        Synonyms are appended lowercased. When the synonym map is empty
         (file absent or unreadable) the input is returned unchanged.
     """
     mapping = synonym_map if synonym_map is not None else _load_synonyms()

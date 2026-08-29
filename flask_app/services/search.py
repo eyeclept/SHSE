@@ -32,26 +32,25 @@ def _base_bm25_body(query_clause, page, page_size, highlight_tags, sort):
         highlight_tags - tuple (pre, post) or None for plain text
         sort           - str, one of 'relevance', 'date_desc', 'date_asc'
     Output:
-        dict — complete OpenSearch request body with pagination, highlight, aggs, and sort
+        dict - complete OpenSearch request body with pagination, highlight, aggs, and sort
     Details:
         Shared scaffold for bm25_body and bm25_body_with_dorks. Callers construct
         the query_clause (including any filter_services wrapping) before calling this.
 
         `collapse` on `url` returns at most one (the top-scoring) chunk per
-        page — a long page is indexed as many chunks sharing one url, and
-        without this every matching chunk would appear as its own result
-        (e.g. one popular page filling several slots on a results page).
+        page. A long page is indexed as many chunks sharing one url.
+        Without this every matching chunk would appear as its own result
+        (for example one popular page filling several slots on a results page).
 
-        `collapse` only changes which top-level hits are returned; OpenSearch
+        `collapse` only changes which top-level hits are returned. OpenSearch
         still computes `hits.total` and aggregation bucket doc_counts over
         the pre-collapse (per-chunk) match set. The top-level `distinct_urls`
         cardinality aggregation gives the real, post-collapse count for
-        `execute_bm25` to report instead of `hits.total` — see its use there.
-        The same problem applies to `by_service`'s bucket counts (they'd
-        count chunks per service, not distinct pages, and could even exceed
-        the corrected top-level total for a heavily-chunked service) — the
-        nested `distinct_urls` cardinality sub-aggregation gives each
-        bucket's real distinct-page count for the same reason.
+        `execute_bm25` to report instead of `hits.total`. See its use there.
+        The same problem applies to `by_service` bucket counts. They would
+        count chunks per service, not distinct pages. The nested
+        `distinct_urls` cardinality sub-aggregation gives each
+        bucket real distinct-page count for the same reason.
     """
     pre_tag, post_tag = highlight_tags or ("", "")
     body = {
@@ -91,14 +90,14 @@ def bm25_body(q, page=1, page_size=_PAGE_SIZE, highlight_tags=None, filter_servi
         filter_services - list[str] | None, service_nickname values to filter to
         sort            - str, one of 'relevance' (default), 'date_desc', 'date_asc'
     Output:
-        dict — OpenSearch request body for a multi_match BM25 query
+        dict - OpenSearch request body for a multi_match BM25 query
     Details:
         Uses multi_match best_fields across `text` and `title` (title boosted 2x).
-        fuzziness=AUTO provides 1–2 edit distance tolerance for typos.
+        fuzziness=AUTO provides 1-2 edit distance tolerance for typos.
         prefix_length=1 prevents fuzzing the first character of each term so
-        very short queries don't match everything.
+        very short queries do not match everything.
         When filter_services is non-empty, wraps in a bool query with a terms filter.
-        When sort is date_desc/date_asc, adds an explicit sort block.
+        When sort is date_desc or date_asc, _base_bm25_body adds an explicit sort block.
     """
     match_clause = {
         "multi_match": {
@@ -131,16 +130,16 @@ def bm25_body_with_dorks(raw_q, page=1, page_size=_PAGE_SIZE, highlight_tags=Non
         filter_services - list[str] | None, service_nickname values to filter to
         sort            - str, one of 'relevance' (default), 'date_desc', 'date_asc'
     Output:
-        dict — OpenSearch request body using bool query DSL
+        dict - OpenSearch request body using bool query DSL
     Details:
         Parses dork operators from raw_q. When no operators are present,
         falls back to bm25_body() multi-match behaviour (transparent).
         Operators map to:
-            site:/inurl: → wildcard filter on `url`
-            intitle:     → match filter on `title`
-            filetype:    → term filter on `content_type`
-            "phrase"     → match_phrase clause in must
-            -term        → multi_match clause in must_not
+            site:/inurl: maps to wildcard filter on `url`
+            intitle:     maps to match filter on `title`
+            filetype:    maps to term filter on `content_type`
+            "phrase"     maps to match_phrase clause in must
+            -term        maps to multi_match clause in must_not
         filter_services and sort are passed through in both code paths.
     """
     from flask_app.services.dork_parser import parse_dorks, has_dorks
@@ -196,14 +195,14 @@ def bm25_body_with_dorks(raw_q, page=1, page_size=_PAGE_SIZE, highlight_tags=Non
 
 def preprocess_query(q):
     """
-    Input:  q — str, raw user query
+    Input:  q - str, raw user query
     Output: tuple (preprocessed_q, search_q, rewritten_q)
         preprocessed_q - result of the strip/normalize/expand pipeline
         search_q       - final query sent to OpenSearch (may be LLM-rewritten)
         rewritten_q    - the rewritten string if LLM rewrote it, else None
     Details:
-        Runs strip_preamble → normalize → strip_stopwords → expand_synonyms,
-        then optionally rewrites via LLM when QUERY_REWRITE_ENABLED is set.
+        Runs strip_preamble, then normalize, then strip_stopwords, then expand_synonyms.
+        Then optionally rewrites via LLM when QUERY_REWRITE_ENABLED is set.
         Deferred imports avoid circular dependencies at module load time.
     """
     from flask_app.config import Config
@@ -243,7 +242,7 @@ def execute_bm25(search_q, page, page_size=_PAGE_SIZE, *,
             hits       - list of raw OpenSearch hit dicts
             sources    - list of {name, n} service facet dicts
     Details:
-        Raises on any OpenSearch error — callers are responsible for catching.
+        Raises on any OpenSearch error - callers are responsible for catching.
     """
     from flask_app.services.opensearch import get_client as _get_client
 
@@ -257,7 +256,7 @@ def execute_bm25(search_q, page, page_size=_PAGE_SIZE, *,
     resp = os_client.search(index=_INDEX_NAME, body=body)
     took_ms = resp.get("took", 0)
     # hits.total counts raw per-chunk matches, not the collapsed (distinct
-    # url) result set _base_bm25_body's `collapse` actually returns — the
+    # url) result set _base_bm25_body `collapse` actually returns. The
     # distinct_urls cardinality agg gives the count that matches what
     # pagination will show. Falls back to the raw count when the agg is
     # absent (e.g. older/minimal test mocks) rather than crashing.
@@ -269,8 +268,8 @@ def execute_bm25(search_q, page, page_size=_PAGE_SIZE, *,
     buckets = resp.get("aggregations", {}).get("by_service", {}).get("buckets", [])
     # Same pre-/post-collapse mismatch as `total` above: doc_count is the raw
     # per-chunk count for that service, not the distinct-page count. Prefer
-    # the nested distinct_urls cardinality sub-agg; fall back to doc_count
-    # when it's absent (older/minimal test mocks) rather than crashing.
+    # the nested distinct_urls cardinality sub-agg. Fall back to doc_count
+    # when it is absent (older/minimal test mocks) rather than crashing.
     sources = [
         {"name": b["key"], "n": b.get("distinct_urls", {}).get("value", b["doc_count"])}
         for b in buckets
@@ -298,12 +297,12 @@ def _keyword_chips(vector_hits, query, max_chips=6):
         query       - str, original search query
         max_chips   - int, maximum chips to return
     Output:
-        list[str] — Google-style suggestions formed as "{query} {keyword}"
+        list[str] - Google-style suggestions formed as "{query} {keyword}"
     Details:
         Extracts significant words (len >= 5) from the text snippets of vector
         hits. Excludes stop words and words already in the query. For single-word
         queries, prepends the query to form natural phrase suggestions.
-        No external calls — uses data already fetched by vector search.
+        No external calls. Uses data already fetched by vector search.
     """
     query_words = {w.lower().strip(".,;:()[]\"'") for w in query.split()}
     counts = {}
@@ -334,8 +333,8 @@ def get_vector_hits(q, os_client=None, llm_session=None):
             embedding_available - bool, False when embedding model was unreachable
     Details:
         Embeds the query and runs a k-NN vector search. Two-tier embedding:
-        1. LLM API (get_embedding) — fast, GPU-backed.
-        2. CPU fallback (get_cpu_embedding, sentence-transformers) — slower but
+        1. LLM API (get_embedding) - fast, GPU-backed.
+        2. CPU fallback (get_cpu_embedding, sentence-transformers) - slower but
            produces compatible 768-d vectors so vector search remains accurate.
         Returns ([], False) when both embedding paths fail.
         Returns embedding_available=True whenever real vector hits are returned
@@ -385,7 +384,7 @@ def get_vector_hits(q, os_client=None, llm_session=None):
 def get_vector_hits_cached(q, os_client=None, llm_session=None):
     """
     Input:  same as get_vector_hits
-    Output: same as get_vector_hits — (hits, embedding_available)
+    Output: same as get_vector_hits - (hits, embedding_available)
     Details:
         Read-through cache around get_vector_hits, keyed by q. Exists because
         /api/semantic/vector and /api/semantic/summary both fire on page load
@@ -426,7 +425,7 @@ def _build_ai_summary(vector_hits, q, llm_session=None, os_client=None, preproce
     from flask_app.services.opensearch import bm25_search, get_client
     from markupsafe import escape, Markup
 
-    # Augment vector hits with BM25 hits; use expanded query when available
+    # Augment vector hits with BM25 hits. Use expanded query when available
     # so synonym expansion improves keyword recall for any topic.
     bm25_query = preprocessed_q or q
     try:
@@ -441,8 +440,8 @@ def _build_ai_summary(vector_hits, q, llm_session=None, os_client=None, preproce
         bm25_contexts = {}
 
     # Merge: BM25 hits first (keyword-precise for factual queries), then vector hits
-    # for semantic coverage. Deduplicate by doc ID; cap at 8 total to keep context
-    # focused — diluting with 15+ chunks degrades LLM accuracy on factual questions.
+    # for semantic coverage. Deduplicate by doc ID. Cap at 8 total to keep context
+    # focused. Diluting with 15+ chunks degrades LLM accuracy on factual questions.
     seen_ids = set()
     context_chunks = []
     for doc_id, text in bm25_contexts.items():
@@ -478,8 +477,8 @@ def semantic_results(q, os_client=None, llm_session=None):
         tuple (vector_hits, ai_summary, show_bm25_warning, keyword_chips)
     Details:
         Backward-compatible wrapper used by the JSON /api/search endpoint.
-        Runs get_vector_hits first (it has its own LLM->CPU embedding fallback),
-        then runs the AI summary and keyword chips concurrently — both depend
+        Runs get_vector_hits first (it has its own LLM-to-CPU embedding fallback).
+        Then runs the AI summary and keyword chips concurrently. Both depend
         only on vector_hits and are independent of each other. Both generative
         legs are skipped when the LLM is unreachable (is_llm_available is
         process-cached, so the gate is cheap and avoids two connect timeouts).
@@ -523,13 +522,13 @@ def hybrid_search(query, k=10, client=None, llm_session=None):
         client     - optional OpenSearch client (injectable for tests)
         llm_session - optional requests.Session for LLM API (injectable for tests)
     Output:
-        list[dict] — top-k result dicts sorted by descending RRF score, each
+        list[dict] - top-k result dicts sorted by descending RRF score, each
         containing _source fields merged with an 'rrf_score' float field.
     Details:
-        EXPERIMENTAL — not wired into any production path. The live search uses
-        execute_bm25 + semantic_results (routes/search.py, routes/api.py); this
-        RRF fusion has no route/task/CLI/MCP caller and exists only for its tests.
-        Keep or remove deliberately; do not assume hybrid ranking is active.
+        EXPERIMENTAL. Not wired into any production path. The live search uses
+        execute_bm25 + semantic_results (routes/search.py, routes/api.py). This
+        RRF fusion has no route, task, CLI, or MCP caller and exists only for its tests.
+        Keep or remove deliberately. Do not assume hybrid ranking is active.
 
         Runs BM25 and vector search in parallel via ThreadPoolExecutor.
         Applies Reciprocal Rank Fusion (RRF): for each document at rank r

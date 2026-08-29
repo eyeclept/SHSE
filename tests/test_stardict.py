@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for task 17a — StarDict OED reader, markup stripping, query detection,
+    Tests for task 17a: StarDict OED reader, markup stripping, query detection,
     and answer_card / ai_context construction.
     Uses actual dictionary files at the path set by STARDICT_DICT_PATH.
     All tests skip automatically when no .ifo files are present in that directory
@@ -164,7 +164,7 @@ def test_detect_definition_suffix():
 def test_plain_query_not_detected():
     """
     Input:  "human"
-    Output: None — plain queries must not trigger the card.
+    Output: None. Plain queries must not trigger the card.
     """
     assert detect_definition_query("human") is None
 

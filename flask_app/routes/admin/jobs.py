@@ -74,8 +74,8 @@ def _job_rows(status_filter="all"):
     job_list = q.all()
 
     # Resolve all target nicknames in one IN-clause query instead of a per-row
-    # db.session.get(). None target_id -> "—"; an id with no matching row was
-    # deleted -> "(deleted)".
+    # db.session.get(). None target_id maps to a dash. An id with no matching
+    # row was deleted and maps to "(deleted)".
     target_cache = {None: "—"}
     target_ids = {j.target_id for j in job_list if j.target_id is not None}
     if target_ids:

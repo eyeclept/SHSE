@@ -4,7 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-
+    Boilerplate Python module template. Holds stub functions with no
+    application logic.
 """
 # Imports
 
@@ -16,24 +17,24 @@ def main():
     Input: None
     Output: None
     Details:
-
+        Stub entry point. Does nothing.
     """
     pass
 
 def function() -> None: 
     """
-    Input:      inputs
-    Output:     outputs
+    Input: None
+    Output: None
     Details:
-        Brief description of function
-        
+        Stub. Builds a list of four integers and prints each item.
+
     """
     pass
     #vars
     items = [1, 2, 3, 4]
-    # this comment sumerizes the loop generally
+    # Print each integer in items.
     for item in items:
-        #this comment explains a not self explanitory line
+        # Print the current item.
         print(item)
 
 

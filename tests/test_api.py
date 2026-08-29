@@ -74,7 +74,7 @@ def client(api_app):
 
 def _fake_os_response(hits, total=None, took=5, agg_buckets=None):
     """
-    Input: hits — list of hit dicts; total — override total count
+    Input: hits: list of hit dicts. total: override total count
     Output: dict shaped like an OpenSearch search response
     """
     if total is None:
@@ -98,7 +98,7 @@ def test_search_empty_query_returns_empty(client):
     Input: GET /api/search with no q param
     Output: 200 JSON with empty results list and total=0
     Details:
-        No OpenSearch call should be made for a blank query.
+        The route must not call OpenSearch for a blank query.
     """
     r = client.get("/api/search")
     assert r.status_code == 200
@@ -113,8 +113,8 @@ def test_search_returns_results(client):
     Input: GET /api/search?q=animal with mocked OpenSearch
     Output: 200 JSON with correct result fields populated
     Details:
-        Verifies the route maps OpenSearch hit fields to the documented
-        response shape correctly.
+        The route maps OpenSearch hit fields to the documented
+        response shape.
     """
     fake_hit = {
         "_id": "abc123",
@@ -167,7 +167,7 @@ def test_search_pagination(client):
     Input: GET /api/search?q=test&page=2
     Output: page=2 reflected in response; OpenSearch from= offset is correct
     Details:
-        Verifies the route passes the correct from/size offsets to OpenSearch.
+        The route passes the correct from/size offsets to OpenSearch.
     """
     os_resp = _fake_os_response([], total=25)
 
@@ -193,7 +193,7 @@ def test_search_invalid_page_defaults_to_1(client):
     Input: GET /api/search?q=test&page=notanumber
     Output: 200 with page=1, no crash
     Details:
-        Verifies the ValueError from int() is caught and page defaults to 1.
+        The route catches ValueError from int() and sets page to 1.
     """
     os_resp = _fake_os_response([])
 
@@ -213,7 +213,7 @@ def test_search_opensearch_unreachable_returns_empty(client):
     Input: GET /api/search?q=test with OpenSearch raising an exception
     Output: 200 with empty results and total=0, no 500 error
     Details:
-        Verifies the route handles OpenSearch connection failures gracefully.
+        The route returns empty results when OpenSearch connection fails.
     """
     with patch("flask_app.routes.api.get_client", side_effect=Exception("connection refused")):
         r = client.get("/api/search?q=test")
@@ -264,11 +264,11 @@ def test_stats_opensearch_unreachable_returns_zeros(client):
 
 def test_highlight_stripped_of_html_tags(client):
     """
-    Input: GET /api/search?q=animal — OpenSearch returns highlights with empty tags
+    Input: GET /api/search?q=animal. OpenSearch returns highlights with empty tags
     Output: snippet in JSON response contains plain text, not HTML markup
     Details:
         The API uses empty pre/post tags so highlights are plain text.
-        Verifies no leftover angle-bracket tags leak into the snippet field.
+        No leftover angle-bracket tags leak into the snippet field.
     """
     fake_hit = {
         "_id": "xyz",
@@ -301,10 +301,10 @@ def test_highlight_stripped_of_html_tags(client):
 
 def test_search_returns_vector_hits_and_ai_summary(client):
     """
-    Input: GET /api/search?q=animal — semantic_results returns data
+    Input: GET /api/search?q=animal. semantic_results returns data
     Output: vector_hits non-empty, ai_summary non-null
     Details:
-        Verifies the response includes semantic results when the LLM API is available.
+        The response includes semantic results when the LLM API is available.
     """
     os_resp = _fake_os_response([])
 
@@ -326,7 +326,7 @@ def test_search_returns_vector_hits_and_ai_summary(client):
 
 def test_search_shows_bm25_warning_when_llm_unavailable(client):
     """
-    Input: GET /api/search?q=test — semantic_results returns warning flag
+    Input: GET /api/search?q=test. semantic_results returns warning flag
     Output: show_bm25_warning=True, vector_hits empty, ai_summary null
     """
     os_resp = _fake_os_response([])
@@ -344,20 +344,18 @@ def test_search_shows_bm25_warning_when_llm_unavailable(client):
 
 def test_search_runs_bm25_and_semantic_concurrently(client):
     """
-    Input: GET /api/search?q=animal — BM25 and semantic_results each wait
-           (bounded) for the other leg's start signal before returning
-    Output: 200, search_error is None, both fake legs' return values present
+    Input: GET /api/search?q=animal. BM25 and semantic_results each wait
+           (bounded) for the other leg start signal before returning
+    Output: 200, search_error is None, both fake legs return values present
     Details:
         Each fake leg records that it started, then blocks up to 2s for the
-        OTHER leg's start signal. This only resolves quickly if both legs
-        are in flight at the same time. If search() reverted to running
-        them sequentially, the second leg to run would time out waiting for
-        a start signal the first leg never had a chance to send — but that
-        timeout raises inside _run_bm25's own try/except (which exists to
-        catch real OpenSearch failures), so it would silently degrade to a
-        search_error rather than a 500. Assert search_error is None (only
-        true when neither fake leg's wait timed out) rather than just
-        status_code, so a regression to sequential execution is caught.
+        other leg start signal. This only resolves quickly if both legs
+        run at the same time. If search() ran them in sequence, the second
+        leg would time out waiting for a start signal the first leg never sent.
+        That timeout raises inside the _run_bm25 try/except (it also catches
+        real OpenSearch failures). The route would then set search_error
+        instead of 500. Assert search_error is None (neither wait timed out)
+        rather than only status_code, so a sequential regression is caught.
     """
     import threading
 
@@ -394,9 +392,9 @@ def test_semantic_summary_reads_admin_setting_via_cache(client):
     Output: SystemSetting.get_cached_value called with "llm.ai_summary_enabled"
             instead of a raw db.session.get()
     Details:
-        Regression guard for the Set 11 efficiency fix — semantic_summary()
-        must go through the same 30s-TTL cache _require_auth() already uses
-        for api.enabled, not a per-request MariaDB round trip.
+        Regression guard for the Set 11 efficiency fix. semantic_summary()
+        must use the same 30s-TTL cache _require_auth() already uses
+        for api.enabled, not a MariaDB round trip per request.
     """
     from flask_app.models.system_setting import SystemSetting
 
@@ -460,8 +458,8 @@ def test_cache_get_redis_failure_logs_warning():
     Input:  Redis raises when _cache_get is called
     Output: logger.warning called with exc_info; function returns None
     Details:
-        Regression for Epic 29 — Redis cache failures must log with exc_info so
-        the traceback is captured even though they're expected service failures.
+        Regression for Epic 29. Redis cache failures must log with exc_info so
+        the traceback is captured even though they are expected service failures.
     """
     import redis as redis_mod
     from unittest.mock import patch, MagicMock

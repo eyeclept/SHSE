@@ -20,11 +20,11 @@ _cfg.read(os.path.join(os.path.dirname(__file__), "..", "config.ini"))
 
 def _c(section, key, fallback=""):
     """
-    Input:  section, key — config.ini location; fallback — used when absent
-    Output: str — env var (if set) > config.ini value > fallback
+    Input:  section, key: config.ini location. fallback: used when absent
+    Output: str: env var (if set) > config.ini value > fallback
     Details:
-        Env var name is derived as SECTION_KEY (uppercase, hyphens → underscores).
-        Env vars override config.ini; useful for CI or one-off overrides.
+        Env var name is derived as SECTION_KEY (uppercase, hyphens to underscores).
+        Env vars override config.ini. Useful for CI or one-off overrides.
     """
     env_key = f"{section.upper()}_{key.upper().replace('-', '_')}"
     if env_key in os.environ:
@@ -45,7 +45,7 @@ class Config:
         All other settings come from config.ini with env var override.
     """
 
-    # ── Secrets (env only — never in config.ini) ───────────────────────────
+    # ── Secrets (env only - never in config.ini) ───────────────────────────
     SECRET_KEY             = os.environ.get("SECRET_KEY", "change-me")
     MARIADB_PASSWORD       = os.environ.get("MARIADB_PASSWORD", "")
     OPENSEARCH_PASSWORD    = os.environ.get("OPENSEARCH_INITIAL_ADMIN_PASSWORD", "")
@@ -92,6 +92,13 @@ class Config:
     LLM_TRANSLATE_MODEL= _c("llm", "translate_model","aya-expanse:8b")
     QUERY_REWRITE_ENABLED = _c("llm", "query_rewrite", "false").lower() in ("true", "1")
     CPU_EMBED_FALLBACK    = _c("llm", "cpu_fallback",  "false").lower() in ("true", "1")
+
+    # ── Needle (Epic 38 answer-card gate/tool-call pipeline) ────────────────
+    # Dedicated container, not this app's own venv or process.
+    # jax, flax, and optax are heavy. This app's serving VMs are memory-constrained.
+    # See Assist/needle_gate_handover.md SS7 and ~/Documents/Code/Docker/Needle/.
+    NEEDLE_API_BASE = _c("needle", "api_base", "http://localhost:8791")
+    NEEDLE_ENABLED  = _c("needle", "enabled", "false").lower() in ("true", "1")
 
     # ── StarDict ───────────────────────────────────────────────────────────
     STARDICT_DICT_PATH = _c("stardict", "dict_path", "/app/dicts")

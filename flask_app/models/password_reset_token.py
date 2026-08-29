@@ -21,10 +21,10 @@ class PasswordResetToken(db.Model):
     Input: None
     Output: ORM model mapped to the password_reset_tokens table
     Details:
-        token — UUID4 string used in the reset URL.
-        user_id — FK to users.id.
-        expires_at — UTC datetime; token invalid after this time.
-        used — True once the token has been consumed.
+        token: UUID4 string used in the reset URL.
+        user_id: FK to users.id.
+        expires_at: UTC datetime. Token is invalid after this time.
+        used: True once the token has been consumed.
     """
     __tablename__ = "password_reset_tokens"
 

@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for task 17e — unit converter answer card detection and conversion.
+    Tests for task 17e: unit converter answer card detection and conversion.
     Covers all supported unit families (length, mass, temperature, volume, speed,
     data, time, area, pressure, energy), edge cases, and answer_card construction.
 """
@@ -162,7 +162,7 @@ def test_unknown_to_unit_returns_none():
 
 
 def test_family_mismatch_returns_none():
-    # km (length) to lb (mass) — different families
+    # km (length) to lb (mass). Different families.
     result = convert_units(1, "km", "lb")
     assert result is None
 

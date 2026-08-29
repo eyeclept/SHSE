@@ -5,19 +5,19 @@ Email: eyeclept@pm.me
 
 Description:
     SHSE MCP Server. Exposes the homelab search index as a Model Context
-    Protocol (MCP) tool server using FastMCP over streamable HTTP transport.
+    Protocol (MCP) tool server using FastMCP over streamable HTTP.
 
     Tool: search_lab(query: str) -> list[str]
         Runs a BM25 query against the OpenSearch index and returns the top-k
-        text chunks as plain strings, suitable for use as LLM context.
+        text chunks as plain strings for LLM context.
 
-    Transport: streamable HTTP at /mcp (MCP 1.x standard).
+    Transport: streamable HTTP at /mcp (MCP 1.x).
     Start with: uvicorn mcp_server.main:app --host 0.0.0.0 --port 8765
 
     Environment variables read at call time (not import time):
         OPENSEARCH_HOST, OPENSEARCH_PORT, OPENSEARCH_USER,
         OPENSEARCH_INITIAL_ADMIN_PASSWORD
-        MCP_RESULT_K  — number of chunks to return (default 10)
+        MCP_RESULT_K  number of chunks to return (default 10)
 """
 # Imports
 import asyncio
@@ -41,13 +41,11 @@ _mcp = FastMCP(
         "Search the SHSE homelab index. Call search_lab with a plain-text "
         "query; it returns the most relevant text chunks from the index."
     ),
-    # FastMCP only auto-enables its DNS-rebinding-protection Host allowlist
-    # when it thinks it's bound to loopback (host in 127.0.0.1/localhost/::1);
-    # otherwise it leaves Host validation disabled. Passing the real bind host
-    # here (MCP_HOST=0.0.0.0 in docker-compose, for LAN reachability) keeps
-    # that decision correct — without this, the default host="127.0.0.1"
-    # would auto-enable a localhost-only allowlist that rejects every real
-    # request once the server is actually served on 0.0.0.0.
+    # FastMCP auto-enables DNS-rebinding Host allowlist only when it thinks
+    # it is bound to loopback (127.0.0.1, localhost, or ::1). Otherwise it
+    # leaves Host validation off. Pass the real bind host here (MCP_HOST=0.0.0.0
+    # in docker-compose). Without this, default host="127.0.0.1" would enable
+    # a localhost-only allowlist that rejects real requests on 0.0.0.0.
     host=os.environ.get("MCP_HOST", "127.0.0.1"),
 )
 
@@ -57,7 +55,7 @@ _DEFAULT_K = 10
 # Functions
 def _run_bm25(query: str, k: int, client=None) -> list[str]:
     """
-    Input: query — search string; k — result count; client — optional OS client
+    Input: query - search string; k - result count; client - optional OS client
     Output: list of text chunk strings (may be empty if OpenSearch unreachable)
     Details:
         Imports the opensearch service at call time so the module can be
@@ -84,16 +82,14 @@ def _run_bm25(query: str, k: int, client=None) -> list[str]:
 @_mcp.tool()
 async def search_lab(query: str) -> list[str]:
     """
-    Input: query — plain-text search query
+    Input: query - plain-text search query
     Output: list of text chunks from the SHSE homelab index
     Details:
         Runs a BM25 multi-field search (title + text) across the index.
-        Returns up to MCP_RESULT_K chunks formatted as 'title\\nurl\\ntext'.
-        Returns an empty list when OpenSearch is unreachable (silent fallback).
-        _run_bm25 makes a blocking (requests-based) OpenSearch call; offload
-        it to a thread so it doesn't stall the ASGI server's single event
-        loop — otherwise every concurrent search_lab call and /health poll
-        queues behind whichever OpenSearch query is currently in flight.
+        Returns up to MCP_RESULT_K chunks formatted as title, url, and text.
+        Returns an empty list when OpenSearch is unreachable.
+        _run_bm25 makes a blocking OpenSearch call. Offload it to a thread
+        so it does not stall the ASGI event loop.
     """
     k = int(os.environ.get("MCP_RESULT_K", _DEFAULT_K))
     return await asyncio.to_thread(_run_bm25, query, k)
@@ -103,21 +99,14 @@ async def search_lab(query: str) -> list[str]:
 async def health():
     """
     Input: none
-    Output: {"status": "ok"} (200) if the mounted MCP transport actually
-            answers a real protocol handshake; {"status": "error"} (503)
-            otherwise
+    Output: {"status": "ok"} (200) if the MCP transport completes a handshake.
+            {"status": "error"} (503) otherwise.
     Details:
-        Deliberately does NOT call search_lab or touch OpenSearch: search_lab
-        is designed to return [] (not raise) when OpenSearch is down, so a
-        tool call here couldn't distinguish "down" from "no results" anyway.
-        What this DOES catch is MCP-001-class regressions — the mounted
-        /mcp sub-app's lifespan/session-manager task group failing to start
-        — by actually completing a session handshake against the live,
-        already-running app (no extra network hop; ASGITransport dispatches
-        directly in-process, reusing the app's already-started lifespan
-        state). A plain "is the process up" check like the old
-        `return {"status": "ok"}` can't see that class of failure at all —
-        it's exactly how MCP-001 shipped without the healthcheck noticing.
+        Does not call search_lab or OpenSearch. search_lab returns [] when
+        OpenSearch is down, so a tool call cannot tell down from no results.
+        Completes an in-process MCP session handshake via ASGITransport.
+        That catches a mounted /mcp lifespan or session-manager failure.
+        A process-up check cannot see that class of failure.
     """
     import asyncio
 
@@ -148,20 +137,19 @@ async def health():
     return {"status": "ok"}
 
 
-# Mount the MCP streamable-HTTP handler under /mcp; expose the FastAPI app
+# Mount the MCP streamable-HTTP handler under /mcp. Expose the FastAPI app
 # so /health and /mcp both work under one uvicorn process.
-# FastMCP's own streamable_http_app() already serves its route at
-# streamable_http_path (default "/mcp"), so mounting that whole sub-app under
-# "/mcp" too would resolve to "/mcp/mcp". Point it at "/" so the outer mount
-# is the only "/mcp" segment, matching the documented endpoint (docs/mcp.md).
+# FastMCP streamable_http_app() already serves at streamable_http_path
+# (default "/mcp"). Mounting that sub-app under "/mcp" would yield "/mcp/mcp".
+# Point it at "/" so the outer mount is the only "/mcp" segment.
+# FastAPI does not run a mounted sub-app lifespan automatically. The
+# streamable-HTTP session manager starts only inside _mcp_starlette lifespan.
+# Wire that lifespan into the parent app. Otherwise every tool call fails
+# with "Task group is not initialized."
 _mcp.settings.streamable_http_path = "/"
 _mcp_starlette = _mcp.streamable_http_app()
 _web.mount("/mcp", _mcp_starlette)
 
-# FastAPI does not run a mounted sub-app's lifespan automatically. The
-# streamable-HTTP session manager's task group is only started inside
-# _mcp_starlette's own lifespan, so it must be wired into the parent app —
-# otherwise every tool call fails with "Task group is not initialized."
 _web.router.lifespan_context = _mcp_starlette.router.lifespan_context
 
 app = _web

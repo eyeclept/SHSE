@@ -50,14 +50,33 @@ def test_fetch_page_text_falls_back_to_url_on_error():
     assert result == "http://example.com/page"
 
 
+def _drain(gen):
+    """
+    Input:  gen - an iter_discovered_pages generator
+    Output: (pages, leftover) - list of yielded (url, title, text) tuples, and
+            the generator's return value (the leftover frontier)
+    Details:
+        iter_discovered_pages streams pages instead of building a list, and
+        hands back the leftover frontier as the generator's return value, which
+        Python surfaces as StopIteration.value. Tests that want the whole batch
+        at once drain it through here.
+    """
+    pages = []
+    while True:
+        try:
+            pages.append(next(gen))
+        except StopIteration as stop:
+            return pages, stop.value or []
+
+
 def test_discover_urls_with_text_fetches_each_page_once():
     """
-    Input: seed page linking to one same-host page; _discover_urls(with_text=True)
-    Output: [(url, title, text), ...] with title/text from the SAME fetch —
-            each page is requested exactly once (no second GET to extract text)
+    Input: seed page linking to one same-host page; iter_discovered_pages
+    Output: [(url, title, text), ...] with title and text from the same fetch.
+            Each page is requested once. There is no second GET for text.
     Details:
-        Regression test for efficiency finding #3 (every discovered URL was
-        fetched twice: once in discovery for links, once again for text).
+        Regression test for efficiency finding #3.
+        Discovery used to fetch each URL twice: once for links, once for text.
     """
     from flask_app.services import nutch
 
@@ -79,7 +98,7 @@ def test_discover_urls_with_text_fetches_each_page_once():
         return r
 
     with patch("flask_app.services.nutch.requests.get", side_effect=fake_get):
-        pages, leftover = nutch._discover_urls(seed, max_depth=1, with_text=True)
+        pages, leftover = _drain(nutch.iter_discovered_pages(seed, max_depth=1))
 
     assert [u for u, _, _ in pages] == [seed, page2]
     by_url = {u: (title, text) for u, title, text in pages}
@@ -87,9 +106,9 @@ def test_discover_urls_with_text_fetches_each_page_once():
     assert by_url[page2][0] == "Page Two"
     assert "Home" in by_url[seed][1]
     assert "Second page body" in by_url[page2][1]
-    # Each page fetched exactly once — the double-fetch is gone.
+    # Each page is fetched once. The double-fetch is gone.
     assert calls == [seed, page2]
-    # BFS exhausted (no more links to follow) — nothing left in the frontier.
+    # BFS is exhausted. The frontier has no remaining links.
     assert leftover == []
 
 
@@ -111,7 +130,7 @@ def test_discover_urls_title_falls_back_to_url_when_missing():
         return r
 
     with patch("flask_app.services.nutch.requests.get", side_effect=fake_get):
-        pages, leftover = nutch._discover_urls(seed, max_depth=0, with_text=True)
+        pages, leftover = _drain(nutch.iter_discovered_pages(seed, max_depth=0))
 
     assert pages == [(seed, seed, "No title here.")]
     assert leftover == []
@@ -120,14 +139,12 @@ def test_discover_urls_title_falls_back_to_url_when_missing():
 def test_discover_urls_with_text_skips_script_and_nav_content():
     """
     Input: seed page with <title>, <script>, <nav>, and real body content
-    Output: title captured correctly; script/nav text excluded from the
-            extracted body text
+    Output: title captured correctly. Script and nav text are excluded from the body.
     Details:
-        Regression test for efficiency finding #2 (03-crawl-indexing-pipeline):
-        _discover_urls(with_text=True) now parses the page body once via a
-        combined extractor instead of running separate title/text parser
-        passes — this confirms the merge preserved both behaviors together,
-        not just each one in isolation.
+        Regression test for efficiency finding #2 (03-crawl-indexing-pipeline).
+        iter_discovered_pages parses the page body once.
+        A combined extractor replaces separate title and text parser passes.
+        This test checks that both behaviors still hold together.
     """
     from flask_app.services import nutch
 
@@ -146,11 +163,11 @@ def test_discover_urls_with_text_skips_script_and_nav_content():
         return r
 
     with patch("flask_app.services.nutch.requests.get", side_effect=fake_get):
-        pages, leftover = nutch._discover_urls(seed, max_depth=0, with_text=True)
+        pages, leftover = _drain(nutch.iter_discovered_pages(seed, max_depth=0))
 
-    # Neither the old separate _TextExtractor nor the combined extractor skips
-    # <title> content from the body text (title isn't in _skip_tags) — this
-    # matches _extract_text()'s own pre-existing behavior, not a regression.
+    # Neither the old _TextExtractor nor the combined extractor skips <title>
+    # content from the body text. Title is not in _skip_tags.
+    # This matches _extract_text() behavior. It is not a regression.
     assert pages == [(seed, "Site Home", "Site Home Real body content.")]
     assert "var x = 1" not in pages[0][2]
     assert "Menu Link" not in pages[0][2]
@@ -160,8 +177,8 @@ def test_discover_urls_with_text_skips_script_and_nav_content():
 def test_discover_urls_returns_leftover_queue_when_max_urls_hit():
     """
     Input: seed linking to two pages, max_urls=1 (only the seed itself fits)
-    Output: leftover frontier contains the undiscovered pages so a later call
-            can resume without re-fetching the seed
+    Output: leftover frontier contains the undiscovered pages.
+            A later call can resume without fetching the seed again.
     """
     from flask_app.services import nutch
 
@@ -180,7 +197,7 @@ def test_discover_urls_returns_leftover_queue_when_max_urls_hit():
         return r
 
     with patch("flask_app.services.nutch.requests.get", side_effect=fake_get):
-        pages, leftover = nutch._discover_urls(seed, max_depth=1, max_urls=1, with_text=True)
+        pages, leftover = _drain(nutch.iter_discovered_pages(seed, max_depth=1, max_urls=1))
 
     assert [u for u, _, _ in pages] == [seed]
     assert sorted(leftover) == [
@@ -193,8 +210,8 @@ def test_discover_urls_resume_queue_skips_already_processed_pages():
     """
     Input: resume_queue seeded with a page that was never fetched, seed
            deliberately absent from resume_queue
-    Output: discovery starts from the resumed frontier, not the seed —
-            only the resumed URL is fetched
+    Output: discovery starts from the resumed frontier, not the seed.
+            Only the resumed URL is fetched.
     """
     from flask_app.services import nutch
 
@@ -212,9 +229,9 @@ def test_discover_urls_resume_queue_skips_already_processed_pages():
         return r
 
     with patch("flask_app.services.nutch.requests.get", side_effect=fake_get):
-        pages, leftover = nutch._discover_urls(
-            seed, max_depth=0, with_text=True, resume_queue=[(page2, 0)],
-        )
+        pages, leftover = _drain(nutch.iter_discovered_pages(
+            seed, max_depth=0, resume_queue=[(page2, 0)],
+        ))
 
     assert calls == [page2]
     assert [u for u, _, _ in pages] == [page2]
@@ -229,10 +246,44 @@ def test_discover_urls_resume_queue_empty_list_is_a_noop():
     from flask_app.services import nutch
 
     with patch("flask_app.services.nutch.requests.get") as mock_get:
-        pages, leftover = nutch._discover_urls(
-            "http://site.local/", with_text=True, resume_queue=[],
-        )
+        pages, leftover = _drain(nutch.iter_discovered_pages(
+            "http://site.local/", resume_queue=[],
+        ))
 
     mock_get.assert_not_called()
     assert pages == []
     assert leftover == []
+
+
+def test_iter_discovered_pages_caps_the_frontier():
+    """
+    Input:  a page whose links would enqueue far more URLs than max_frontier
+    Output: the leftover frontier never exceeds max_frontier
+    Details:
+        Regression test for the crawl that died persisting a 148MB
+        frontier_state: on a densely cross-linked corpus the
+        discovered-but-unfetched queue outruns max_urls by orders of
+        magnitude. Bounding it keeps both the crawler's memory and the
+        persisted frontier finite. Dropped URLs are simply rediscovered
+        later, since `visited` is deliberately not persisted.
+    """
+    from flask_app.services import nutch
+
+    seed = "http://site.local/"
+    links = "".join(f'<a href="/p{i}">l</a>' for i in range(50))
+
+    def fake_get(url, **_kw):
+        r = MagicMock()
+        r.raise_for_status.return_value = None
+        r.headers = {"Content-Type": "text/html"}
+        r.text = f"<html><body>{links}</body></html>"
+        r.url = url
+        return r
+
+    with patch("flask_app.services.nutch.requests.get", side_effect=fake_get):
+        pages, leftover = _drain(nutch.iter_discovered_pages(
+            seed, max_depth=5, max_urls=3, max_frontier=10,
+        ))
+
+    assert len(leftover) <= 10
+    assert len(pages) == 3

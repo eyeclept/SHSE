@@ -73,3 +73,6 @@ key.pem
 docker-compose.app.yml
 docker-compose.services.yml
 docker-compose.kiwix.yml
+
+# --- sync_to_public.py state (never commit this) ---
+.sync_state.json

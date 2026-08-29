@@ -96,8 +96,8 @@ def _preprocess(expr: str) -> str:
     Input: raw expression string
     Output: normalised expression ready for ast.parse
     Details:
-        Expands factorial shorthand, replaces ^ with **, lower-cases function
-        names. Does NOT modify the string beyond these safe substitutions.
+        Expands factorial shorthand and replaces ^ with **.
+        Does not change the string beyond these substitutions.
     """
     # "10 factorial" → "factorial(10)"
     expr = _RE_FACTORIAL_WORD.sub(lambda m: f"factorial({int(float(m.group(1)))})", expr)
@@ -123,8 +123,8 @@ def _safe_eval(expr: str) -> Union[float, int]:
     Output: numeric result (int or float)
     Details:
         Parses with ast.parse, walks the tree to reject any non-whitelisted
-        nodes, then evaluates by recursively interpreting the AST — never
-        calling eval(). Raises ValueError for disallowed constructs or
+        nodes, then evaluates by recursively interpreting the AST. Never
+        calls eval(). Raises ValueError for disallowed constructs or
         ZeroDivisionError for division by zero.
     """
     try:
@@ -185,12 +185,12 @@ def _eval_node(node) -> Union[float, int]:
 
 def detect_calc_query(q: str) -> Optional[str]:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: extracted expression string, or None
     Details:
         Strips leading preamble phrases and trailing '='. Returns the
         expression if it contains a digit and at least one operator or
-        recognised math function, otherwise returns None.
+        recognised math function. Otherwise returns None.
     """
     expr = q.strip()
     expr = _TRAILING_EQ.sub("", expr)
@@ -206,7 +206,7 @@ def detect_calc_query(q: str) -> Optional[str]:
 
 def evaluate_expression(expr: str) -> Optional[dict]:
     """
-    Input: expr — expression string from detect_calc_query
+    Input: expr - expression string from detect_calc_query
     Output: dict {expression, result, source} or None
     Details:
         Preprocesses the expression, evaluates it safely, and returns a
@@ -222,7 +222,7 @@ def evaluate_expression(expr: str) -> Optional[dict]:
         logger.warning("Unexpected error evaluating expression: %s", expr, exc_info=True)
         return None
 
-    # Format: int stays int, float drops unnecessary .0 for whole numbers
+    # Format: int stays int. Float drops unnecessary .0 for whole numbers.
     if isinstance(raw_result, float) and raw_result == int(raw_result) and not math.isinf(raw_result):
         result_str = str(int(raw_result)) if raw_result < 1e15 else f"{raw_result:.6g}"
     elif isinstance(raw_result, float):
@@ -235,7 +235,7 @@ def evaluate_expression(expr: str) -> Optional[dict]:
 
 def build_calculator_card(q: str) -> tuple:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
         Entry point for the inline dispatcher. Detects, evaluates, and returns

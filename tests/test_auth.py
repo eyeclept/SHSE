@@ -67,9 +67,9 @@ def test_password_hash(sqlite_app):
     Input: sqlite_app fixture (provides active app context)
     Output: None
     Details:
-        Verifies that set_password produces different hashes for the same
-        plaintext (bcrypt random salt), and that check_password correctly
-        validates a matching password and rejects a wrong one.
+        set_password produces different hashes for the same
+        plaintext (bcrypt random salt). check_password accepts a matching
+        password and rejects a wrong one.
     """
     with sqlite_app.app_context():
         user1 = User(username="alice", role="user")
@@ -108,7 +108,7 @@ def test_login(sqlite_app):
 
     client = sqlite_app.test_client()
 
-    # valid credentials — expect redirect and session cookie
+    # valid credentials: expect redirect and session cookie
     with client:
         response = client.post(
             "/login", data={"username": "loginuser", "password": "loginpass"}
@@ -117,13 +117,13 @@ def test_login(sqlite_app):
         assert response.status_code == 302
         assert "_user_id" in session
 
-    # invalid password — expect 401
+    # invalid password: expect 401
     response = client.post(
         "/login", data={"username": "loginuser", "password": "wrong"}
     )
     assert response.status_code == 401
 
-    # unknown username — expect 401
+    # unknown username: expect 401
     response = client.post(
         "/login", data={"username": "nobody", "password": "anything"}
     )
@@ -317,17 +317,17 @@ def test_admin_access(sqlite_app):
 
     client = sqlite_app.test_client()
 
-    # unauthenticated — expect redirect to login
+    # unauthenticated: expect redirect to login
     response = client.get("/admin/")
     assert response.status_code == 302
     assert "/login" in response.headers["Location"]
 
-    # authenticated non-admin — expect 403
+    # authenticated non-admin: expect 403
     client.post("/login", data={"username": "regularuser", "password": "pass"})
     response = client.get("/admin/")
     assert response.status_code == 403
 
-    # log out then log in as admin — decorator must pass through (stub returns None → 500)
+    # log out then log in as admin: decorator must pass through (stub returns None, then 500)
     client.get("/logout")
     client.post("/login", data={"username": "adminuser2", "password": "pass"})
     sqlite_app.config["PROPAGATE_EXCEPTIONS"] = False
@@ -346,7 +346,7 @@ def test_setup(sqlite_app):
     """
     client = sqlite_app.test_client()
 
-    # no admin yet — form submission must create admin and redirect
+    # no admin yet: form submission must create admin and redirect
     response = client.post(
         "/setup", data={"username": "adminuser", "password": "adminpass"}
     )
@@ -361,7 +361,7 @@ def test_setup(sqlite_app):
         assert admin.role == "admin"
         assert admin.check_password("adminpass")
 
-    # admin already exists — GET /setup must redirect to login without another creation
+    # admin already exists: GET /setup must redirect to login without another creation
     response = client.get("/setup")
     assert response.status_code == 302
     assert "/login" in response.headers["Location"]
@@ -384,7 +384,7 @@ def test_register(sqlite_app):
     """
     client = sqlite_app.test_client()
 
-    # valid registration — expect redirect and user row in DB
+    # valid registration: expect redirect and user row in DB
     response = client.post(
         "/register", data={"username": "newuser", "password": "newpass123"}
     )
@@ -398,19 +398,19 @@ def test_register(sqlite_app):
         assert user.role == "user"
         assert user.check_password("newpass123")
 
-    # duplicate username — expect 400
+    # duplicate username: expect 400
     response = client.post(
         "/register", data={"username": "newuser", "password": "otherpass99"}
     )
     assert response.status_code == 400
 
-    # short password — expect 400 (SEC-005: min 8 chars)
+    # short password: expect 400 (SEC-005: min 8 chars)
     response = client.post(
         "/register", data={"username": "shortpw", "password": "short"}
     )
     assert response.status_code == 400
 
-    # missing password — expect 400
+    # missing password: expect 400
     response = client.post("/register", data={"username": "incomplete", "password": ""})
     assert response.status_code == 400
 
@@ -427,14 +427,14 @@ def test_toggle_theme(sqlite_app):
     client = sqlite_app.test_client()
 
     with client:
-        # Default (no theme set) → should become dark
+        # Default (no theme set) becomes dark
         response = client.post("/theme")
         from flask import session
         assert response.status_code == 302
         assert session.get("theme") == "dark"
 
     with client:
-        # dark → should become light
+        # dark becomes light
         with client.session_transaction() as sess:
             sess["theme"] = "dark"
         response = client.post("/theme")
@@ -491,14 +491,14 @@ def test_password_change(sqlite_app):
     client = sqlite_app.test_client()
     client.post("/login", data={"username": "pwuser", "password": "oldpassword1"})
 
-    # blank new password — must return 400
+    # blank new password: must return 400
     response = client.post(
         "/settings/password",
         data={"current_password": "oldpassword1", "new_password": "", "confirm_password": ""},
     )
     assert response.status_code == 400
 
-    # mismatched confirmation — must return 400
+    # mismatched confirmation: must return 400
     response = client.post(
         "/settings/password",
         data={
@@ -509,7 +509,7 @@ def test_password_change(sqlite_app):
     )
     assert response.status_code == 400
 
-    # valid change — must redirect with no server error
+    # valid change: must redirect with no server error
     response = client.post(
         "/settings/password",
         data={
@@ -588,8 +588,8 @@ def test_login_funnels_to_setup_when_no_users(sqlite_app):
     Input:  empty user table; GET /login
     Output: 302 redirect to /setup
     Details:
-        30f #6 — no default admin is seeded, so a fresh install funnels to the
-        first-run /setup flow instead of presenting an unusable login form.
+        30f #6. No default admin is seeded, so a fresh install goes to the
+        first-run /setup flow instead of an unusable login form.
     """
     client = sqlite_app.test_client()
     r = client.get("/login")
@@ -613,8 +613,8 @@ def test_setup_creates_admin_then_login_works(sqlite_app):
     Input:  POST /setup with valid credentials on a fresh install
     Output: an admin row is created; afterwards /login no longer funnels to setup
     Details:
-        30f #6 — the operator interactively creates the initial admin; the
-        created account has role 'admin'.
+        30f #6. The operator creates the initial admin.
+        The created account has role 'admin'.
     """
     client = sqlite_app.test_client()
     r = client.post("/setup", data={"username": "rootadmin", "password": "str0ngpass"})

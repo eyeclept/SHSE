@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for task 17d — calculator answer card detection and evaluation.
+    Tests for task 17d: calculator answer card detection and evaluation.
     Covers arithmetic, math functions, factorial, AST security blocking,
     and answer_card / ai_context construction.
 """
@@ -68,7 +68,7 @@ def test_detect_none_plain_text():
 
 
 def test_detect_none_no_operator():
-    # A bare number with no operator should not be detected
+    # A bare number with no operator is not detected
     assert detect_calc_query("42") is None
 
 
@@ -165,7 +165,7 @@ def test_eval_caret_power():
 def test_eval_pi_constant():
     result = evaluate_expression("pi * 2")
     assert result is not None
-    # Should be close to 6.283...
+    # Close to 6.283...
     assert abs(float(result["result"]) - 6.283185307179586) < 1e-9
 
 

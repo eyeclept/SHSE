@@ -32,7 +32,7 @@ def _upsert_setting(db_session, key, value):
 
 def _validate_llm_model(model_name):
     """
-    Input:  model_name — str to look for in the LLM API's model list
+    Input:  model_name - str to look for in the LLM API's model list
     Output: None if valid (or API unreachable); error string if model not found
     """
     from flask_app.config import Config
@@ -89,7 +89,7 @@ def crawler_config():
                 validation = {"ok": False, "errors": [{"line": None, "message": str(exc)}], "warnings": []}
                 flash("YAML parse failed.", "error")
         else:
-            # Settings form path — persist to system_settings table
+            # Settings form path: persist to system_settings table
             ai_summary_enabled = "1" if request.form.get("ai_summary_enabled") else "0"
             llm_embed_model = request.form.get("llm_embed_model", "").strip()
             llm_gen_model = request.form.get("llm_gen_model", "").strip()

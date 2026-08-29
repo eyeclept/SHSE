@@ -5,12 +5,12 @@ Email: eyeclept@pm.me
 
 Description:
     LLM API client. Two roles:
-      1. Embedding model (e.g. nomic-embed-text) — called during indexing
+      1. Embedding model (e.g. nomic-embed-text). Called during indexing
          and deferred vectorization.
-      2. Generative model (e.g. llama3, mistral) — called at query time
+      2. Generative model (e.g. llama3, mistral). Called at query time
          for AI summary generation (RAG).
     Uses a single standard LLM API HTTP endpoint (LLM_API_BASE).
-    Falls back gracefully when the LLM API is unreachable.
+    Falls back when the LLM API is unreachable.
 """
 # Imports
 import logging
@@ -31,16 +31,26 @@ _CPU_EMBED_MODEL = "nomic-ai/nomic-embed-text-v1"
 
 _TIMEOUT = 30
 # Bound the connect phase so a routable-but-dead LLM host fails fast (~3s)
-# instead of blocking the whole _TIMEOUT; the read phase keeps _TIMEOUT so real
+# instead of blocking the whole _TIMEOUT. The read phase keeps _TIMEOUT so real
 # (slow) generation still completes. Used as a (connect, read) tuple.
 _CONNECT_TIMEOUT = 3
 _cpu_model = None
 _cpu_model_lock = threading.Lock()
 
-# LLM availability cache — probed at most once per _LLM_AVAIL_TTL seconds per process.
+# LLM availability cache. Probed at most once per _LLM_AVAIL_TTL seconds per process.
 _LLM_AVAIL_TTL = 30
 _llm_avail_cache: dict = {"available": None, "checked_at": 0.0}
 _llm_avail_lock = threading.Lock()
+
+# GpuBroker-Proxy (fronting the shared Ollama host at LLM_API_BASE) returns
+# HTTP 429 with a Retry-After header when the GPU is at capacity, instead of
+# a connection failure — see GpuBroker-Proxy's admission-signaling docstring.
+# Respected with exactly one bounded retry, not a polling loop: this is a
+# synchronous request-handling path (search -> summary/rewrite/keywords), so
+# waiting indefinitely on repeated 429s would hang the user's request. If the
+# retry also fails, the caller's existing except Exception block degrades
+# gracefully exactly as it does for any other LLM API failure.
+_MAX_429_RETRY_WAIT_S = 10.0
 
 _DEFAULT_SUMMARY_TEMPLATE = (
     "You are a search assistant for a private homelab index. Answer using "
@@ -57,16 +67,77 @@ _LLM_SETTINGS_CACHE_KEY = "shse:llm:settings"
 _LLM_SETTINGS_TTL = 30
 
 
+def _parse_retry_after(value):
+    """
+    Input:  value - str | None, a Retry-After header value
+    Output: float | None - seconds to wait, or None if absent/unparseable
+    Details:
+        Supports the delta-seconds form GpuBroker-Proxy sends (e.g. "3.0")
+        and the HTTP-date form RFC 7231 also allows, for any other
+        429-capable upstream sharing this same code path.
+    """
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        logger.warning("could not parse Retry-After header value: %r", value)
+        return None
+
+
+def _post_respecting_429(requester, url, payload, timeout):
+    """
+    Input:
+        requester - requests module or injected requests.Session
+        url       - str, target URL
+        payload   - dict, JSON request body
+        timeout   - (connect, read) tuple passed to requests.post
+    Output: requests.Response - the final response (success, 429, or any
+            other status); callers keep calling resp.raise_for_status()
+            exactly as before
+    Details:
+        GpuBroker-Proxy returns HTTP 429 with a Retry-After header when the
+        shared GPU is at capacity (admission denied), not when it is dead —
+        a distinct, recoverable condition from a connection failure. Retries
+        exactly once, sleeping for the requested delay capped at
+        _MAX_429_RETRY_WAIT_S. Any other status, or a second 429, is
+        returned as-is for the caller's existing raise_for_status()/except
+        Exception handling to degrade gracefully.
+    """
+    resp = requester.post(url, json=payload, timeout=timeout)
+    if resp.status_code != 429:
+        return resp
+    wait_s = _parse_retry_after(resp.headers.get("Retry-After"))
+    if wait_s is None:
+        wait_s = _MAX_429_RETRY_WAIT_S
+    wait_s = min(wait_s, _MAX_429_RETRY_WAIT_S)
+    logger.warning(
+        "LLM API at %s returned 429 (GPU busy) — retrying once after %.1fs", url, wait_s,
+    )
+    time.sleep(wait_s)
+    return requester.post(url, json=payload, timeout=timeout)
+
+
+
 def _get_llm_settings(db_session=None):
     """
-    Input:  db_session — optional SQLAlchemy session (injectable for tests)
-    Output: dict with gen_model, embed_model, summary_template
+    Input:  db_session - optional SQLAlchemy session (injectable for tests)
+    Output: dict with gen_model, embed_model, rewrite_model, summary_template
     Details:
-        Reads from system_settings table; falls back to env-var values when
+        Reads from system_settings table. Falls back to env-var values when
         the DB is unreachable or the key is absent. Cached via
-        services.cache.cached_json for _LLM_SETTINGS_TTL seconds — a single
+        services.cache.cached_json for _LLM_SETTINGS_TTL seconds. A single
         search request can call this up to three times (rewrite_query,
-        generate_summary, generate_keywords), so an uncached read meant up to
+        generate_summary, generate_keywords). An uncached read meant up to
         three identical DB round trips per request. Bypassed under Flask
         TESTING, so a db_session injected for tests still hits the mock
         directly. Short TTL keeps admin changes taking effect within seconds.
@@ -107,12 +178,12 @@ def _get_llm_settings(db_session=None):
 def is_llm_available(session=None):
     """
     Input:  session - optional requests.Session for injection in tests
-    Output: bool — True if LLM API responded successfully within the last
-            _LLM_AVAIL_TTL seconds; False if unreachable or not configured.
+    Output: bool - True if LLM API responded successfully within the last
+            _LLM_AVAIL_TTL seconds. False if unreachable or not configured.
     Details:
         Result is cached per-process for _LLM_AVAIL_TTL seconds so that
         every search request does not probe the LLM API. Thread-safe via lock.
-        Only exposes a boolean — no hostnames, credentials, or internal paths
+        Only exposes a boolean. No hostnames, credentials, or internal paths
         are returned, making it safe to pass to non-admin templates.
     """
     if not _LLM_API_BASE:
@@ -151,7 +222,7 @@ def get_embedding(text, session=None):
     url = f"{_LLM_API_BASE}/embeddings"
     payload = {"model": _LLM_EMBED_MODEL, "input": text}
     try:
-        resp = requester.post(url, json=payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+        resp = _post_respecting_429(requester, url, payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
         resp.raise_for_status()
         data = resp.json()
         if "error" in data:
@@ -173,9 +244,9 @@ def get_embeddings_batch(texts, session=None):
         request fails (caller should fall back to per-text get_embedding)
     Details:
         Sends all texts as one OpenAI-style `input` list to cut HTTP overhead.
-        Returns None on any failure or shape mismatch — not every backend
+        Returns None on any failure or shape mismatch. Not every backend
         accepts batched input, so callers must degrade to single-item calls.
-        Each text must already fit the model's token limit (see _embed_text).
+        Each text must already fit the model token limit.
     """
     if not texts:
         return []
@@ -183,7 +254,7 @@ def get_embeddings_batch(texts, session=None):
     url = f"{_LLM_API_BASE}/embeddings"
     payload = {"model": _LLM_EMBED_MODEL, "input": texts}
     try:
-        resp = requester.post(url, json=payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+        resp = _post_respecting_429(requester, url, payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
         resp.raise_for_status()
         data = resp.json()
         if "error" in data:
@@ -206,7 +277,7 @@ def get_embeddings_batch(texts, session=None):
 
 def get_cpu_embedding(text):
     """
-    Input:  text — str, the text to embed
+    Input:  text - str, the text to embed
     Output: list[float] embedding vector, or None when disabled or on failure
     Details:
         CPU-based fallback for get_embedding() when the LLM API is unreachable.
@@ -270,7 +341,7 @@ def generate_summary(context_chunks, query, session=None, db_session=None):
     messages = [{"role": "user", "content": prompt}]
     payload = {"model": settings["gen_model"], "messages": messages}
     try:
-        resp = requester.post(url, json=payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+        resp = _post_respecting_429(requester, url, payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
         resp.raise_for_status()
         data = resp.json()
         if "error" in data:
@@ -288,13 +359,13 @@ def rewrite_query(raw_query, session=None):
         raw_query - str, the user's raw natural-language query
         session   - optional requests.Session for injection in tests
     Output:
-        str — rewritten terse search query, or raw_query unchanged on any failure
+        str - rewritten terse search query, or raw_query unchanged on any failure
     Details:
-        POSTs to {LLM_API_BASE}/chat/completions using LLM_REWRITE_MODEL.
-        The system prompt instructs the model to strip conversational preamble
-        and return only a concise 2-6 word search query. Always returns a
-        usable string: falls back to raw_query on connection error, HTTP error,
-        empty response, or any other exception so callers are never blocked.
+        POSTs to {LLM_API_BASE}/chat/completions using the rewrite_model from
+        _get_llm_settings. The system prompt instructs the model to strip
+        conversational preamble and return only a concise 2-6 word search query.
+        Always returns a usable string. Falls back to raw_query on connection
+        error, HTTP error, empty response, or any other exception.
     """
     settings = _get_llm_settings()
     requester = session or requests
@@ -313,7 +384,7 @@ def rewrite_query(raw_query, session=None):
     ]
     payload = {"model": settings["rewrite_model"], "messages": messages}
     try:
-        resp = requester.post(url, json=payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+        resp = _post_respecting_429(requester, url, payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
         resp.raise_for_status()
         data = resp.json()
         if "error" in data:
@@ -338,8 +409,8 @@ def generate_keywords(query, context_chunks, session=None):
         list[str] of 4-6 related search terms, or [] if the LLM API is unreachable
     Details:
         Asks the generative model to suggest related search queries the user
-        could try to explore the topic further. Returns plain terms only —
-        no bullets, numbers, or explanation. Empty lines and duplicates are
+        could try to explore the topic further. Returns plain terms only.
+        No bullets, numbers, or explanation. Empty lines and duplicates are
         removed. Falls back to [] without raising.
     """
     settings = _get_llm_settings()
@@ -367,7 +438,7 @@ def generate_keywords(query, context_chunks, session=None):
     ]
     payload = {"model": settings["rewrite_model"], "messages": messages}
     try:
-        resp = requester.post(url, json=payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+        resp = _post_respecting_429(requester, url, payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
         resp.raise_for_status()
         data = resp.json()
         if "error" in data:

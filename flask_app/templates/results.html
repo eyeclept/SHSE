@@ -393,50 +393,13 @@
     {% endif %}
   </div>
 
-  {# Right rail: sources (immediate) + semantic rail (async via HTMX) #}
+  {# Right rail: AI summary + suggested searches (async via HTMX) then semantic rail #}
   <div style="display:flex; flex-direction:column; gap:22px;">
 
-    {% if sources %}
-    <div class="shse-card" style="padding:14px;">
-      <div style="font-size:12px; color:var(--shse-text-faint); margin-bottom:10px;
-                  text-transform:uppercase; letter-spacing:0.08em;">Sources hit</div>
-      {% set max_n = sources | map(attribute='n') | max %}
-      <div style="display:flex; flex-direction:column; gap:8px;">
-        {% for s in sources %}
-        <div style="display:flex; align-items:center; gap:10px;">
-          <div style="flex:1; font-size:13px; color:var(--shse-text-muted);">{{ s.name }}</div>
-          <div style="font-size:12px; color:var(--shse-text-faint);">{{ s.n }}</div>
-          <div style="width:60px; height:4px; background:var(--shse-surface-2);
-                      border-radius:2px; overflow:hidden;">
-            <div style="width:{{ (s.n / max_n * 100)|round|int }}%;
-                        height:100%; background:var(--shse-accent);"></div>
-          </div>
-        </div>
-        {% endfor %}
-      </div>
-    </div>
-    {% endif %}
-
-    {# Semantic rail — three sections load independently via HTMX #}
     {% if q %}
     <style>@keyframes shse-spin { to { transform:rotate(360deg); } }</style>
 
-    {# 1. Suggested searches — rewriter model, no vector dependency #}
-    <div hx-get="{{ url_for('api.semantic_chips', q=q) }}"
-         hx-trigger="load"
-         hx-swap="outerHTML">
-      <div class="shse-card" style="padding:12px 14px;">
-        <div style="display:flex; align-items:center; gap:8px; color:var(--shse-text-muted);">
-          <span aria-hidden="true"
-                style="display:inline-block; width:12px; height:12px; flex-shrink:0;
-                       border:2px solid var(--shse-text-faint); border-top-color:transparent;
-                       border-radius:50%; animation:shse-spin .7s linear infinite;"></span>
-          <span style="font-size:11px; color:var(--shse-text-faint);">Suggested searches…</span>
-        </div>
-      </div>
-    </div>
-
-    {# 2. AI summary — skipped when an answer card provides a direct answer, or LLM is known down #}
+    {# 1. AI summary — skipped when an answer card provides a direct answer, or LLM is known down #}
     {% if not answer_card and llm_available %}
     <div hx-get="{{ url_for('api.semantic_summary', q=q) }}"
          hx-trigger="load"
@@ -452,6 +415,21 @@
       </div>
     </div>
     {% endif %}
+
+    {# 2. Suggested searches — rewriter model, no vector dependency #}
+    <div hx-get="{{ url_for('api.semantic_chips', q=q) }}"
+         hx-trigger="load"
+         hx-swap="outerHTML">
+      <div class="shse-card" style="padding:12px 14px;">
+        <div style="display:flex; align-items:center; gap:8px; color:var(--shse-text-muted);">
+          <span aria-hidden="true"
+                style="display:inline-block; width:12px; height:12px; flex-shrink:0;
+                       border:2px solid var(--shse-text-faint); border-top-color:transparent;
+                       border-radius:50%; animation:shse-spin .7s linear infinite;"></span>
+          <span style="font-size:11px; color:var(--shse-text-faint);">Suggested searches…</span>
+        </div>
+      </div>
+    </div>
 
     {# 3. Semantic matches — embedding model #}
     <div hx-get="{{ url_for('api.semantic_vector', q=q) }}"

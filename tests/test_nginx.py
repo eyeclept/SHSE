@@ -44,8 +44,8 @@ def test_nginx_conf_contains_auth_request():
     Input: nginx/nginx.conf file
     Output: file contains auth_request directive pointing to /api/admin-check
     Details:
-        Verifies the Nginx config has the defence-in-depth admin restriction
-        wired up correctly — no live Nginx required.
+        Checks that the Nginx config includes the extra admin restriction.
+        This test reads the file only. It does not need a live Nginx process.
     """
     with open(_NGINX_CONF) as f:
         conf = f.read()
@@ -166,9 +166,8 @@ def test_http_redirects_to_https():
     Input: HTTP GET to Nginx at port 8888
     Output: 301 redirect to HTTPS
     Details:
-        Verifies the plain-HTTP listener returns 301 rather than serving
-        content directly or timing out. allow_redirects=False captures the
-        redirect response without following it.
+        The HTTP listener returns 301. It does not serve content or time out.
+        allow_redirects=False keeps the 301 response so the test can inspect it.
     """
     r = _requests.get("http://localhost:8888/", verify=False, timeout=5,
                       allow_redirects=False)
@@ -181,13 +180,11 @@ def test_https_proxy_forwards_to_flask():
     Input: HTTPS GET to Nginx at port 8443
     Output: any response from Flask (proves Nginx is proxying, not blocking)
     Details:
-        Verifies Nginx is proxying requests to Flask correctly. A 500 from a
-        stale Flask container still means the proxy is working.
+        A 500 from a stale Flask container still means the proxy is working.
     """
     r = _requests.get(_HTTPS_BASE + "/", verify=False, timeout=5,
                       allow_redirects=True)
-    # Any response that came through the proxy is acceptable — 502/504 would
-    # mean Nginx couldn't reach Flask at all.
+    # Any proxy response is acceptable. 502 or 504 means Nginx cannot reach Flask.
     assert r.status_code not in (502, 504)
 
 
@@ -195,7 +192,7 @@ def test_https_proxy_forwards_to_flask():
 def test_admin_restricted_at_nginx_level():
     """
     Input: unauthenticated HTTPS request to /admin/ via Nginx
-    Output: 302, 403, or 401 — anything but a plain 200 (admin must not be open)
+    Output: 302, 403, or 401. Anything but a plain 200. Admin must not be open.
     """
     r = _requests.get(_HTTPS_BASE + "/admin/", verify=False, timeout=5,
                       allow_redirects=False)

@@ -6,13 +6,13 @@ Email:  eyeclept@pm.me
 Description:
     Shared pytest fixtures for the SHSE test suite.
     Provides base_url for pytest-playwright and session-scoped credential
-    fixtures that seed a test admin (via MariaDB) and a test regular user
-    (via HTTP /register) before Playwright integration tests run.
+    fixtures. Seeds a test admin and a test regular user in MariaDB before
+    Playwright integration tests run.
 
-    All connection parameters are read from config.ini via flask_app.config.Config
-    so tests use the same configuration as the application — no hardcoded values.
-    SHSE_TEST_URL overrides the Flask base URL for the test session (defaults to
-    http://localhost:5000, the internal address of the Flask container on the app VM).
+    Connection parameters come from config.ini via flask_app.config.Config.
+    Tests use the same configuration as the application. No hardcoded values.
+    SHSE_TEST_URL overrides the Flask base URL for the test session.
+    The default is http://localhost:5000 (Flask container on the app VM).
 """
 # Imports
 import logging
@@ -27,7 +27,7 @@ from dotenv import load_dotenv
 # Globals
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
 
-from flask_app.config import Config  # noqa: E402 — must load .env first
+from flask_app.config import Config  # noqa: E402  must load .env first
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ _TEST_USER_PW = "Playwright#User1"
 def _server_up():
     """
     Input: None
-    Output: bool — True if Flask server is reachable at _BASE_URL
+    Output: bool. True if Flask server is reachable at _BASE_URL
     """
     try:
         requests.get(_BASE_URL, timeout=3)
@@ -74,7 +74,7 @@ def _db_conn():
 def base_url():
     """
     Input: None
-    Output: str — Flask base URL consumed by pytest-playwright's page fixture
+    Output: str. Flask base URL consumed by pytest-playwright's page fixture
     """
     return _BASE_URL
 

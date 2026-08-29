@@ -318,7 +318,7 @@ def test_schedule_parsing_weekly():
     assert 0 in tab.minute, f"expected minute=0, got {tab.minute}"
     assert 0 in tab.day_of_week, f"expected day_of_week=0 (Sunday), got {tab.day_of_week}"
     assert entry["args"] == ["myblog"]
-    assert entry["task"] == "celery_worker.tasks.crawl.crawl_target"
+    assert entry["task"] == "celery_worker.tasks.crawl.scheduled_crawl"
 
 
 def test_schedule_parsing_daily():
@@ -456,7 +456,7 @@ targets:
     nickname: svc-a
     url: svc-a.lab
 """
-    # First upload — creates a target
+    # First upload: creates a target
     persist_targets(yaml_v1, parse_config(yaml_v1), db_session)
     target = db_session.query(CrawlerTarget).filter_by(nickname="svc-a").first()
     assert target is not None
@@ -473,7 +473,7 @@ targets:
   - type: network
     network: 10.0.0.0/8
 """
-    # Second upload — must not raise IntegrityError despite existing CrawlJob
+    # Second upload: must not raise IntegrityError despite existing CrawlJob
     persist_targets(yaml_v2, parse_config(yaml_v2), db_session)
 
     # Old targets replaced
@@ -493,7 +493,7 @@ def test_persist_malformed_entry_does_not_wipe_existing_targets(db_session):
             parsed entry (missing the required "type" key)
     Output: the call raises, and the existing target is left untouched
     Details:
-        30f #16 — the import builds and validates all replacement rows before the
+        30f #16. The import builds and validates all replacement rows before the
         destructive delete, so a malformed upload can no longer blank the target
         list mid-operation.
     """
@@ -510,7 +510,7 @@ targets:
     persist_targets(good_yaml, parse_config(good_yaml), db_session)
     assert db_session.query(CrawlerTarget).filter_by(nickname="keep-me").first() is not None
 
-    # A parsed entry with no "type" triggers a KeyError while building rows —
+    # A parsed entry with no "type" triggers a KeyError while building rows,
     # which must happen before any delete.
     with pytest.raises(KeyError):
         persist_targets("malformed", [{"nickname": "broken-no-type"}], db_session)
@@ -620,7 +620,7 @@ def test_persist_targets_llm_settings_update_on_second_upload(db_session):
 def test_parse_llm_settings_malformed_yaml_returns_empty():
     """
     Input:  Deliberately broken YAML string (tab where space required)
-    Output: empty dict — parse_llm_settings catches YAMLError and returns {}
+    Output: empty dict. parse_llm_settings catches YAMLError and returns {}
     Details:
         parse_llm_settings must never raise on malformed input; callers rely
         on the empty-dict fallback to proceed with env-var defaults.
@@ -634,7 +634,7 @@ def test_parse_llm_settings_malformed_yaml_returns_empty():
 def test_parse_config_malformed_yaml_raises_value_error():
     """
     Input:  Deliberately broken YAML string
-    Output: ValueError raised — parse_config propagates malformed input as ValueError
+    Output: ValueError raised. parse_config propagates malformed input as ValueError
     Details:
         parse_config must raise ValueError (not bare YAMLError) so callers can
         catch a stable exception type without importing yaml directly.

@@ -1,7 +1,7 @@
-/* SHSE design tokens — ported verbatim from src/theme.jsx
+/* SHSE design tokens. Ported verbatim from src/theme.jsx.
  * Apply via [data-theme="light"] / [data-theme="dark"] on a wrapper
  * element (typically <html> or <body>). Everything else in the app
- * references these vars; swap data-theme to toggle.
+ * references these vars. Swap data-theme to toggle.
  */
 
 [data-theme="light"] {

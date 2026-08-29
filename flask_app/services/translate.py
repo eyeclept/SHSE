@@ -40,7 +40,7 @@ _RE_WHAT_IS_IN = re.compile(
 
 # "what is X in Y" also matches plain factual questions ("what is the boiling
 # point in Celsius", "what is the shortest war in recorded history") where Y
-# isn't a language. Requiring Y to be a recognized language name prevents
+# is not a language. Requiring Y to be a recognized language name prevents
 # those from being misrouted into a translation call.
 _KNOWN_LANGUAGES = frozenset({
     "spanish", "french", "german", "italian", "portuguese", "dutch", "greek",
@@ -61,7 +61,7 @@ _KNOWN_LANGUAGES = frozenset({
 # Functions
 def detect_translate_query(q: str) -> Optional[dict]:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: dict {text, target_lang} or None
     Details:
         Matches translation trigger phrases. Plain queries with no trigger
@@ -80,12 +80,12 @@ def detect_translate_query(q: str) -> Optional[dict]:
 
 def translate_text(text: str, target_lang: str, session=None) -> Optional[str]:
     """
-    Input: text (str), target_lang (str), session (unused, for test injection)
+    Input: text (str), target_lang (str), session (unused for test injection)
     Output: translated string or None
     Details:
         POSTs to LLM_API_BASE/chat/completions using LLM_TRANSLATE_MODEL.
-        The system prompt instructs the model to return only the translation
-        with no explanation, notes, or quotation marks. Returns None on any
+        The system prompt instructs the model to return only the translation.
+        No explanation, notes, or quotation marks. Returns None on any
         failure (network error, timeout, bad JSON, missing content).
         All failures are logged at WARNING.
     """
@@ -138,7 +138,7 @@ def translate_text(text: str, target_lang: str, session=None) -> Optional[str]:
 
 def build_translate_card(q: str) -> tuple:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
         Entry point for the inline dispatcher. Detects, translates, and returns

@@ -4,8 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for task 17b — date/time answer card detection and resolution.
-    All time-sensitive assertions use freezegun or unittest.mock.patch to
+    Tests for task 17b: date/time answer card detection and resolution.
+    All time-sensitive assertions use unittest.mock.patch to
     produce deterministic results. NTP tests mock ntplib.NTPClient.
 """
 # Imports
@@ -87,7 +87,7 @@ def test_detect_none_for_plain_query():
 
 
 def test_detect_none_for_calculator_expression():
-    # A math expression should not be detected as a date query
+    # A math expression is not detected as a date query
     assert detect_date_query("2 + 2") is None
 
 
@@ -112,7 +112,7 @@ def test_resolve_days_until_future():
     target = date(2099, 12, 25)
     query = {"intent": "days_until", "date": target, "label": "Days until Christmas"}
     result = resolve_date_query(query)
-    # Should mention a positive number of days
+    # Mentions a positive number of days
     assert any(c.isdigit() for c in result["body"])
     assert "ago" not in result["body"].lower()
 
@@ -170,7 +170,7 @@ def test_get_current_time_with_mocked_ntp():
         result = get_current_time(ntp_server="pool.ntp.org")
 
     assert isinstance(result, datetime)
-    # Should be close to our fixed UTC time (within 1 second after tz conversion)
+    # Close to our fixed UTC time (within 1 second after tz conversion)
     assert abs(result.timestamp() - _FIXED_UTC.timestamp()) < 1
 
 

@@ -4,10 +4,9 @@ services:
     image: busybox
     container_name: opensearch_init
     user: root
-    # OpenSearch runs as UID 1000 inside the container; bind-mount dirs created
-    # by Docker are owned by root. This init container fixes ownership before
-    # OpenSearch starts, so it works on every `docker compose up` without
-    # any manual chown on the host.
+    # OpenSearch runs as UID 1000 inside the container. Bind-mount dirs
+    # created by Docker are owned by root. This init container fixes
+    # ownership before OpenSearch starts. No host chown is required.
     command: ["sh", "-c", "mkdir -p /mnt/data && chown -R 1000:1000 /mnt/data"]
     volumes:
       - ./data/opensearch:/mnt/data
@@ -72,7 +71,7 @@ services:
       mariadb-init:
         condition: service_completed_successfully
 
-  # Ollama is already set up on the local host — uncomment if needed
+  # Ollama is already set up on the local host. Uncomment if needed.
   # ollama:
   #   image: ollama/ollama:latest
   #   container_name: ollama
@@ -247,10 +246,10 @@ services:
         condition: service_healthy
 
   nutch:
-    # Pinned to the last build that ships the REST server (startserver command).
-    # apache/nutch:latest pulled after 2026-05-03 removed the REST module from
-    # the ant runtime build. Do NOT change to :latest or docker compose pull
-    # will overwrite this with a broken image.
+    # Pinned to the last build that ships the REST server (startserver).
+    # apache/nutch:latest after 2026-05-03 dropped the REST module from
+    # the ant runtime build. Do not change this to :latest.
+    # docker compose pull would overwrite it with a broken image.
     image: apache/nutch@sha256:f6d1e4e7e9e7259bf3ce1435640d4b908494e9204321ac7fccbfd578bee9343b
     container_name: nutch
     restart: unless-stopped

@@ -7,8 +7,8 @@ Description:
     Process-wide Redis client (lazy singleton) and a small read-through JSON
     cache helper. Used for short-TTL caching of expensive read-mostly
     aggregations such as the index-stats blobs shown on the home, admin, and
-    /api/stats pages. Degrades silently to the live producer whenever Redis is
-    unavailable, and is bypassed entirely under Flask TESTING so unit tests that
+    /api/stats pages. Degrades silently to the live producer when Redis is
+    unavailable. Bypassed entirely under Flask TESTING so unit tests that
     mock the producer stay deterministic.
 """
 # Imports
@@ -20,7 +20,7 @@ import threading
 logger = logging.getLogger(__name__)
 
 # Short TTL for advisory aggregation blobs: fresh enough for a dashboard, long
-# enough to absorb the home page's repeated multi-query OpenSearch sweep.
+# enough to absorb the home page repeated multi-query OpenSearch sweep.
 STATS_TTL = 30
 
 # Lazily-built, process-wide Redis client (db=1). redis.Redis owns a thread-safe
@@ -65,7 +65,7 @@ def cached_json(key, ttl, producer):
     Details:
         Read-through cache. Bypassed under Flask TESTING so mocked producers stay
         deterministic. Any Redis failure (read or write) degrades to calling the
-        producer directly and is logged at WARNING — the caller never sees an
+        producer directly and is logged at WARNING. The caller never sees an
         error from the cache layer.
     """
     from flask import current_app, has_app_context

@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tasks package. Contains Celery task modules: crawl, index, vectorize.
+    Tasks package. Holds Celery task modules crawl, index, and vectorize.
 """
 # Imports
 

@@ -127,7 +127,7 @@ def test_search_empty_query_shows_empty_state(client):
 def test_search_opensearch_down_returns_empty(client):
     """
     Input: GET /search?q=test when OpenSearch is unreachable
-    Output: 200 with empty results — no 500
+    Output: 200 with empty results. No 500
     """
     with patch("flask_app.routes.search.get_client", side_effect=Exception("down")):
         r = client.get("/search?q=test")
@@ -141,8 +141,8 @@ def test_ai_summary_card_hidden_when_llm_unreachable(client):
     Input: GET /api/semantic/summary?q=test when embedding model is down
     Output: 200 HTML fragment with no AI summary card (empty string)
     Details:
-        Patches get_vector_hits to return ([], False) — embedding unavailable.
-        With no vector hits, _build_ai_summary returns None, so no card rendered.
+        Patches get_vector_hits to return ([], False). Embedding is unavailable.
+        With no vector hits, _build_ai_summary returns None, so no card is rendered.
     """
     with patch("flask_app.services.search.get_vector_hits", return_value=([], False)), \
          patch("flask_app.services.search._build_ai_summary", return_value=None), \
@@ -238,7 +238,7 @@ def test_login_page_renders(app, client):
     Input: GET /login
     Output: 200 HTML with 'Sign in' text
     """
-    # Seed a user so /login renders the form instead of funnelling to /setup
+    # Seed a user so /login renders the form instead of sending the request to /setup
     # (the first-run funnel only fires on a truly empty user table).
     from flask_app.models.user import User
     with app.app_context():

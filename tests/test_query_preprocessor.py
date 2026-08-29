@@ -189,7 +189,7 @@ def test_expand_synonyms_adds_synonyms(monkeypatch):
 
 def test_expand_synonyms_no_duplicates():
     """
-    Input:  "server host" — both terms are synonyms of each other
+    Input:  "server host". Both terms are synonyms of each other
     Output: neither 'server' nor 'host' is added twice
     """
     result = expand_synonyms("server host", synonym_map=_SYNONYM_MAP)
@@ -209,7 +209,7 @@ def test_expand_synonyms_empty_map_returns_unchanged():
 
 def test_expand_synonyms_no_matching_term_unchanged():
     """
-    Input:  "kubernetes pod" — no entries in synonym map
+    Input:  "kubernetes pod". No entries in synonym map
     Output: result starts with original query unchanged
     """
     result = expand_synonyms("kubernetes pod", synonym_map=_SYNONYM_MAP)
@@ -232,8 +232,8 @@ def test_full_pipeline_preamble_query():
 
 def test_full_pipeline_plain_query_passes_through():
     """
-    Input:  "server config" — no preamble, no stopwords
-    Output: "server config" unchanged (no normalization change since already lower/no punct)
+    Input:  "server config". No preamble, no stopwords
+    Output: "server config" unchanged (already lower case, no punctuation)
     """
     raw = "server config"
     step1 = strip_preamble(raw)

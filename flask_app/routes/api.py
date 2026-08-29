@@ -15,7 +15,7 @@ Description:
 
     Versioned REST API  (/api/v1/*)
         Accepts Bearer token auth OR an active session.  All responses are JSON.
-        CSRF-exempt — callers authenticate via token, not form session.
+        CSRF-exempt. Callers authenticate via token or session, not a CSRF form.
         Used by the shse CLI, the MCP server, and any programmatic client.
         Auth helpers: _require_auth() / _require_admin().
 """
@@ -82,7 +82,7 @@ def _require_auth():
     Input:  None (reads Flask request context)
     Output: None on success; (Response, int) tuple on failure
     Details:
-        1. Checks SystemSetting "api.enabled" — aborts 503 if "0".
+        1. Checks SystemSetting "api.enabled". Aborts 503 if "0".
         2. Passes through if current_user already authenticated (session).
         3. Otherwise validates "Bearer shse_..." header via ApiToken.verify()
            and calls login_user() with fresh=False.
@@ -166,8 +166,8 @@ def _run_bm25(search_q, page):
             error_message is str(exc) on failure, else None
     Details:
         Runs on a worker thread alongside semantic_results() (see search()),
-        so it must stay Flask-context-free — only calls get_client()/
-        execute_bm25(), neither of which touches current_user/request/db.session.
+        so it must stay Flask-context-free. Only calls get_client() and
+        execute_bm25(), neither of which touches current_user, request, or db.session.
         Logs its own exception here since the calling thread has no active
         exception context by the time the future is awaited.
     """
@@ -208,8 +208,8 @@ def search():
     Output: JSON object with results, total, timing, source facets,
             vector_hits, and optional ai_summary
     Details:
-        Full BM25 + semantic search endpoint consumed by the HTMX search page.
-        Returns 200 with empty results on any failure.
+        Runs BM25 and semantic search in parallel for the HTMX search page.
+        On BM25 failure the response still returns 200 with an error string.
     """
     q = request.args.get("q", "").strip()
     tab = request.args.get("tab", "all")
@@ -234,7 +234,7 @@ def search():
 
     if q:
         # BM25 and semantic search are independent of each other (neither's
-        # output feeds the other), so run them concurrently — mirrors the
+        # output feeds the other), so run them concurrently. This mirrors the
         # ThreadPoolExecutor pattern semantic_results() already uses
         # internally for its own two independent legs.
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -374,12 +374,11 @@ def semantic_chips():
     return html
 
 
-# NOTE: Crawl-job logs (status, message, Celery traceback) are served only by the
-# admin-gated route admin.job_logs (/admin/jobs/<id>/logs, @admin_required). The
-# previously unauthenticated duplicate that lived here leaked tracebacks — which
-# routinely expose internal URLs, hostnames, and filesystem paths — to any
-# unauthenticated client over a sequential, enumerable id. It was removed; the
-# admin jobs page fetches the admin route directly.
+    # NOTE: Crawl-job logs (status, message, Celery traceback) are served only by the
+    # admin-gated route admin.job_logs (/admin/jobs/<id>/logs, @admin_required).
+    # An unauthenticated duplicate used to live here and leaked tracebacks.
+    # Those tracebacks often include internal URLs, hostnames, and filesystem paths.
+    # It was removed. The admin jobs page fetches the admin route directly.
 
 
 @api_bp.route("/admin-check")
@@ -402,12 +401,11 @@ def healthz():
     Input:  None
     Output: 200 "ok" when the app can serve requests
     Details:
-        Cheap liveness probe for the container healthcheck. Deliberately makes no
-        backend calls (no MariaDB/OpenSearch/Redis) so it tests that the Flask
-        process is up and routing — not the whole stack. Served at /api/healthz
-        (the api blueprint is mounted under /api). Probe with `curl -fsS` so a 5xx
-        from a broken app actually fails the healthcheck (the old probe used
-        `curl -s`, which reports healthy on any response, including 500).
+        Cheap liveness probe for the container healthcheck. Makes no backend
+        calls (no MariaDB, OpenSearch, or Redis). Tests that Flask is up and
+        routing, not the whole stack. Served at /api/healthz.
+        Probe with `curl -fsS` so a 5xx from a broken app fails the check.
+        The old probe used `curl -s`, which treated any response as healthy.
     """
     return "ok", 200
 
@@ -519,7 +517,7 @@ def v1_create_target():
 @api_bp.route("/v1/targets/<int:target_id>", methods=["DELETE"])
 def v1_delete_target(target_id):
     """
-    Input:  target_id — URL path integer
+    Input:  target_id - URL path integer
     Output: JSON {"ok": true} on success; 404 if not found (admin only)
     """
     err = _require_admin()
@@ -545,7 +543,7 @@ def v1_delete_target(target_id):
 @api_bp.route("/v1/targets/<int:target_id>/crawl", methods=["POST"])
 def v1_trigger_crawl(target_id):
     """
-    Input:  target_id — URL path integer
+    Input:  target_id - URL path integer
     Output: JSON {"ok": true, "task_id": str} with 202 on success (admin only)
     """
     err = _require_admin()
@@ -614,7 +612,7 @@ def v1_list_jobs():
 @api_bp.route("/v1/jobs/<int:job_id>", methods=["GET"])
 def v1_get_job(job_id):
     """
-    Input:  job_id — URL path integer
+    Input:  job_id - URL path integer
     Output: JSON dict of the CrawlJob row; 404 if not found (admin only)
     """
     err = _require_admin()
@@ -647,9 +645,8 @@ def v1_search():
     Input:  ?q=, ?page= (default 1), ?limit= (default 10, max 50)
     Output: JSON {"ok": true, "hits": [...], "total": int, "took_ms": int}
     Details:
-        Public endpoint — no authentication required, consistent with the web
-        UI search page.  Returns empty results gracefully when the index does
-        not exist yet.
+        Public endpoint. No authentication required, consistent with the web
+        UI search page. Returns empty results when the index does not exist yet.
     """
     _log_v1(request.method, request.path)
     q = request.args.get("q", "").strip()
@@ -718,7 +715,7 @@ def v1_list_tokens():
 def v1_generate_token():
     """
     Input:  JSON body {"name": "<label>"}
-    Output: JSON {"ok": true, "token": "<raw>", ...} — raw token returned ONCE
+    Output: JSON {"ok": true, "token": "<raw>", ...}. Raw token returned ONCE.
     Details:
         The raw token is included only in this response and cannot be recovered
         afterwards.  Callers must store it immediately.
@@ -754,7 +751,7 @@ def v1_generate_token():
 @api_bp.route("/v1/tokens/<int:token_id>", methods=["DELETE"])
 def v1_revoke_token(token_id):
     """
-    Input:  token_id — URL path integer
+    Input:  token_id - URL path integer
     Output: JSON {"ok": true}; 404 if not found; 403 if not authorised
     Details:
         Token owners can revoke their own tokens. Admins can revoke any token.

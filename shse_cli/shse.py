@@ -6,24 +6,22 @@ Email:  eyeclept@pm.me
 
 Description:
     SHSE command-line interface.
-    All commands call the /api/v1/ REST API — no direct database access.
-    The web UI and this CLI are two frontends to the same backend; every
-    action available in the web UI is available here.
+    All commands call the /api/v1/ REST API. There is no direct database access.
+    The web UI and this CLI are two frontends to the same backend.
 
     Credential resolution order (first match wins):
-      1. --url / --token CLI flags
-      2. SHSE_URL / SHSE_TOKEN environment variables
+      1. --url and --token CLI flags, or SHSE_URL and SHSE_TOKEN together
+      2. HashiCorp Vault KV v2 when VAULT_ADDR is set (stub)
       3. ~/.config/shse/credentials  (INI, must be mode 0o600)
-      4. HashiCorp Vault KV v2       (stub — activated by VAULT_ADDR env var)
 
     Install (add to PATH or symlink):
-        ln -s /path/to/shse/cli/shse.py /usr/local/bin/shse
+        ln -s /path/to/SHSE/shse_cli/shse.py /usr/local/bin/shse
 
     Run inside Docker container:
         docker compose exec flask python /app/cli/shse.py <args>
 
     Connection flags (--url, --token, --no-verify) are subcommand-level options
-    and must appear AFTER the subcommand(s), not before.  Use the credentials
+    and must appear AFTER the subcommand(s), not before. Use the credentials
     file or SHSE_URL / SHSE_TOKEN environment variables for persistent config.
 
     Usage:
@@ -67,7 +65,7 @@ logger = logging.getLogger("shse")
 
 def _vault_authenticate(vault_addr: str) -> str:
     """
-    Input:  vault_addr — base URL of the Vault server
+    Input:  vault_addr - base URL of the Vault server
     Output: Vault client token string
     Details:
         NOT YET IMPLEMENTED.
@@ -76,7 +74,7 @@ def _vault_authenticate(vault_addr: str) -> str:
           1. VAULT_TOKEN env var (direct token, simplest for scripts)
           2. Vault Agent auto-auth (VAULT_AGENT_ADDR env var)
           3. AppRole via VAULT_ROLE_ID + VAULT_SECRET_ID env vars
-        Vault agent is the recommended production method — it handles token
+        Vault agent is the recommended production method - it handles token
         renewal automatically without exposing credentials in environment variables.
     """
     raise NotImplementedError(
@@ -89,9 +87,9 @@ def _vault_authenticate(vault_addr: str) -> str:
 
 def _vault_kv_get(vault_addr: str, vault_token: str, path: str) -> dict:
     """
-    Input:  vault_addr  — base URL of the Vault server
-            vault_token — Vault client token from _vault_authenticate()
-            path        — KV v2 path (e.g. "secret/data/shse/credentials")
+    Input:  vault_addr  - base URL of the Vault server
+            vault_token - Vault client token from _vault_authenticate()
+            path        - KV v2 path (e.g. "secret/data/shse/credentials")
     Output: dict of key/value pairs at that path
     Details:
         NOT YET IMPLEMENTED.
@@ -108,7 +106,7 @@ def _vault_kv_get(vault_addr: str, vault_token: str, path: str) -> dict:
 
 def _load_from_vault(vault_addr: str) -> tuple:
     """
-    Input:  vault_addr — base URL of the Vault server (from VAULT_ADDR env var)
+    Input:  vault_addr - base URL of the Vault server (from VAULT_ADDR env var)
     Output: (url, token) tuple loaded from Vault KV v2
     Details:
         NOT YET IMPLEMENTED.
@@ -131,7 +129,7 @@ def _load_from_vault(vault_addr: str) -> tuple:
 
 def _check_file_permissions(path: str) -> None:
     """
-    Input:  path — absolute path to a credentials file
+    Input:  path - absolute path to a credentials file
     Output: None; exits with error if permissions are unsafe
     Details:
         Refuses to use a credentials file that is readable by group or other.
@@ -174,14 +172,13 @@ def _load_from_file() -> tuple:
 
 def _load_credentials(args) -> tuple:
     """
-    Input:  args — parsed argparse namespace (may have .url and .token attrs)
+    Input:  args - parsed argparse namespace (may have .url and .token attrs)
     Output: (url, token) tuple; exits with error if credentials are unavailable
     Details:
         Resolution order:
-          1. CLI flags --url / --token
-          2. SHSE_URL / SHSE_TOKEN environment variables
+          1. CLI flags --url / --token, or SHSE_URL / SHSE_TOKEN together
+          2. HashiCorp Vault when VAULT_ADDR is set (currently a stub)
           3. ~/.config/shse/credentials file
-          4. HashiCorp Vault (when VAULT_ADDR is set — currently a stub)
     """
     url   = getattr(args, "url",   None) or os.environ.get("SHSE_URL")
     token = getattr(args, "token", None) or os.environ.get("SHSE_TOKEN")
@@ -215,8 +212,8 @@ def _load_credentials(args) -> tuple:
 
 def _write_credentials(url: str, token: str) -> None:
     """
-    Input:  url   — SHSE server base URL
-            token — raw API token (shse_...)
+    Input:  url   - SHSE server base URL
+            token - raw API token (shse_...)
     Output: None; writes ~/.config/shse/credentials with mode 0o600
     Details:
         Creates the parent directory if needed.  Writes the file then
@@ -236,7 +233,7 @@ def _write_credentials(url: str, token: str) -> None:
 
 class _ApiError(Exception):
     """
-    Input:  status — HTTP status code; message — error string from response body
+    Input:  status - HTTP status code; message - error string from response body
     Output: Exception carrying status code and message
     Details: Raised by Client on non-2xx responses so callers can branch by code.
     """
@@ -248,13 +245,13 @@ class _ApiError(Exception):
 
 class Client:
     """
-    Input:  url       — SHSE server base URL (e.g. https://shse.example.com)
-            token     — raw API token (shse_...)
-            verify_tls — False to skip certificate verification (homelab use)
+    Input:  url       - SHSE server base URL (e.g. https://shse.example.com)
+            token     - raw API token (shse_...)
+            verify_tls - False to skip certificate verification (homelab use)
     Output: HTTP client for /api/v1/ endpoints
     Details:
         All requests include Authorization: Bearer <token>.
-        Uses stdlib urllib — no third-party dependencies required.
+        Uses stdlib urllib - no third-party dependencies required.
         TLS verification is on by default; disabling it prints a warning.
     """
 
@@ -272,8 +269,8 @@ class Client:
 
     def _request(self, method: str, path: str, body: Optional[dict] = None) -> dict:
         """
-        Input:  method — HTTP verb; path — API path (e.g. /targets);
-                body   — optional JSON-serialisable dict for POST/DELETE
+        Input:  method - HTTP verb; path - API path (e.g. /targets);
+                body   - optional JSON-serialisable dict for POST/DELETE
         Output: parsed JSON response dict
         Details:
             Raises _ApiError on non-2xx responses.
@@ -307,7 +304,7 @@ class Client:
 
     def get(self, path: str, params: Optional[dict] = None) -> dict:
         """
-        Input:  path — API path; params — optional query parameters dict
+        Input:  path - API path; params - optional query parameters dict
         Output: parsed JSON response dict
         """
         if params:
@@ -318,14 +315,14 @@ class Client:
 
     def post(self, path: str, body: Optional[dict] = None) -> dict:
         """
-        Input:  path — API path; body — optional request body dict
+        Input:  path - API path; body - optional request body dict
         Output: parsed JSON response dict
         """
         return self._request("POST", path, body)
 
     def delete(self, path: str) -> dict:
         """
-        Input:  path — API path
+        Input:  path - API path
         Output: parsed JSON response dict
         """
         return self._request("DELETE", path)
@@ -345,8 +342,8 @@ def _warn(msg: str) -> None:
 
 def _table(rows: list, headers: list) -> None:
     """
-    Input:  rows    — list of lists (one per row)
-            headers — list of column header strings
+    Input:  rows    - list of lists (one per row)
+            headers - list of column header strings
     Output: None; prints an aligned table to stdout
     Details:
         Computes column widths from headers and data.
@@ -363,8 +360,8 @@ def _table(rows: list, headers: list) -> None:
 
 def _print_token_once(raw: str, name: str) -> None:
     """
-    Input:  raw  — raw API token string (shse_...)
-            name — token name/label
+    Input:  raw  - raw API token string (shse_...)
+            name - token name/label
     Output: None; prints the token prominently with a security warning
     Details:
         Formatted to make clear the token is shown only once.
@@ -384,7 +381,7 @@ def _print_token_once(raw: str, name: str) -> None:
 
 def cmd_config_setup(args) -> None:
     """
-    Input:  args — argparse namespace
+    Input:  args - argparse namespace
     Output: None; writes ~/.config/shse/credentials
     Details:
         Prompts for server URL and API token, tests the connection, then
@@ -422,7 +419,7 @@ def cmd_config_setup(args) -> None:
 
 def cmd_config_test(args) -> None:
     """
-    Input:  args — argparse namespace
+    Input:  args - argparse namespace
     Output: None; prints connection status and authenticated user info
     Details:
         Calls GET /api/v1/me to verify credentials and display role.
@@ -445,7 +442,7 @@ def cmd_config_test(args) -> None:
 
 def cmd_targets_list(args) -> None:
     """
-    Input:  args — argparse namespace
+    Input:  args - argparse namespace
     Output: None; prints target table to stdout
     """
     url, token = _load_credentials(args)
@@ -471,7 +468,7 @@ def cmd_targets_list(args) -> None:
 
 def cmd_targets_add(args) -> None:
     """
-    Input:  args — argparse namespace with nickname, target_url, type, port, depth
+    Input:  args - argparse namespace with nickname, target_url, type, port, depth
     Output: None; prints new target ID on success
     Details:
         POST /api/v1/targets with the supplied fields.
@@ -498,7 +495,7 @@ def cmd_targets_add(args) -> None:
 
 def cmd_targets_delete(args) -> None:
     """
-    Input:  args — argparse namespace with id
+    Input:  args - argparse namespace with id
     Output: None; confirms deletion
     """
     url, token = _load_credentials(args)
@@ -516,7 +513,7 @@ def cmd_targets_delete(args) -> None:
 
 def cmd_targets_crawl(args) -> None:
     """
-    Input:  args — argparse namespace with id
+    Input:  args - argparse namespace with id
     Output: None; prints dispatched task ID
     """
     url, token = _load_credentials(args)
@@ -535,7 +532,7 @@ def cmd_targets_crawl(args) -> None:
 
 def cmd_jobs_list(args) -> None:
     """
-    Input:  args — argparse namespace; optional .status filter
+    Input:  args - argparse namespace; optional .status filter
     Output: None; prints job table to stdout
     """
     url, token = _load_credentials(args)
@@ -565,7 +562,7 @@ def cmd_jobs_list(args) -> None:
 
 def cmd_jobs_status(args) -> None:
     """
-    Input:  args — argparse namespace with id
+    Input:  args - argparse namespace with id
     Output: None; prints job fields key: value
     """
     url, token = _load_credentials(args)
@@ -586,11 +583,11 @@ def cmd_jobs_status(args) -> None:
 
 def cmd_search(args) -> None:
     """
-    Input:  args — argparse namespace with query, page, limit
+    Input:  args - argparse namespace with query, page, limit
     Output: None; prints search results to stdout
     Details:
-        Calls GET /api/v1/search.  No authentication required (consistent
-        with the web UI search page which is publicly accessible).
+        Calls GET /api/v1/search. The CLI still loads credentials and sends
+        the Bearer token. The search API may allow public access.
     """
     url, token = _load_credentials(args)
     client = Client(url, token, verify_tls=not args.no_verify)
@@ -627,7 +624,7 @@ def cmd_search(args) -> None:
 
 def cmd_tokens_list(args) -> None:
     """
-    Input:  args — argparse namespace
+    Input:  args - argparse namespace
     Output: None; prints token table (own tokens; admin sees all)
     """
     url, token = _load_credentials(args)
@@ -655,7 +652,7 @@ def cmd_tokens_list(args) -> None:
 
 def cmd_tokens_generate(args) -> None:
     """
-    Input:  args — argparse namespace with name
+    Input:  args - argparse namespace with name
     Output: None; prints raw token once with security warning
     Details:
         POST /api/v1/tokens.  The raw token appears only in this response
@@ -676,7 +673,7 @@ def cmd_tokens_generate(args) -> None:
 
 def cmd_tokens_revoke(args) -> None:
     """
-    Input:  args — argparse namespace with id
+    Input:  args - argparse namespace with id
     Output: None; confirms revocation
     Details:
         DELETE /api/v1/tokens/<id>.  Revocation is immediate and permanent.

@@ -21,11 +21,11 @@ class WebAuthnCredential(db.Model):
     Input: None
     Output: ORM model mapped to the webauthn_credentials table
     Details:
-        credential_id — raw bytes of the credential ID from the authenticator.
-        public_key — CBOR-encoded COSE public key bytes.
-        sign_count — monotonically increasing counter; checked on each assertion.
-        aaguid — authenticator AAGUID (optional).
-        name — user-assigned label for the key.
+        credential_id: raw bytes of the credential ID from the authenticator.
+        public_key: CBOR-encoded COSE public key bytes.
+        sign_count: monotonically increasing counter. Checked on each assertion.
+        aaguid: authenticator AAGUID (optional).
+        name: user-assigned label for the key.
     """
     __tablename__ = "webauthn_credentials"
 

@@ -7,12 +7,12 @@ Description:
     Parse Google-style search operators from a raw query string.
 
 Supported operators:
-    site:host       — filter to docs whose URL contains 'host'
-    inurl:path      — filter to docs whose URL contains 'path'
-    intitle:word    — match only in the title field
-    filetype:ext    — filter by content_type field
-    "exact phrase"  — exact phrase match
-    -term           — exclude docs containing 'term'
+    site:host       filter to docs whose URL contains 'host'
+    inurl:path      filter to docs whose URL contains 'path'
+    intitle:word    match only in the title field
+    filetype:ext    filter by content_type field
+    "exact phrase"  exact phrase match
+    -term           exclude docs containing 'term'
 """
 # Imports
 import logging
@@ -74,7 +74,7 @@ def parse_dorks(raw_q: str) -> dict:
 def has_dorks(parsed: dict) -> bool:
     """
     Input:  parsed - dict returned by parse_dorks
-    Output: bool — True if any dork operators were found in the query
+    Output: bool - True if any dork operators were found in the query
     Details:
         Returns True when at least one filter key is non-None, or there are
         phrase or exclude terms. Plain-term-only queries return False.

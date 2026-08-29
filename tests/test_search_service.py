@@ -59,7 +59,7 @@ def test_hybrid_rrf_interleaves_bm25_and_vector_hits():
     assert "B" in ids
     assert "D" in ids
 
-    # A appears in both lists → highest score
+    # A appears in both lists: highest score
     score_a = next(r["rrf_score"] for r in results if r["_id"] == "A")
     score_b = next(r["rrf_score"] for r in results if r["_id"] == "B")
     score_d = next(r["rrf_score"] for r in results if r["_id"] == "D")
@@ -143,7 +143,7 @@ def test_hybrid_empty_results_when_both_sources_empty():
 def test_get_vector_hits_returns_hits_and_true():
     """
     Input:  embedding succeeds; vector_search returns two hits
-    Output: (hits, True) — hits populated, embedding_available=True
+    Output: (hits, True). Hits populated, embedding_available=True
     """
     mock_hits = [
         _make_hit("v1", score=0.9),
@@ -170,7 +170,7 @@ def test_get_vector_hits_returns_hits_and_true():
 def test_get_vector_hits_returns_dummy_and_false_when_embedding_down():
     """
     Input:  get_embedding returns None; get_cpu_embedding also returns None
-    Output: ([], False) — both embedding tiers failed
+    Output: ([], False). Both embedding tiers failed
     """
     with patch("flask_app.services.llm.get_embedding", return_value=None), \
          patch("flask_app.services.llm.get_cpu_embedding", return_value=None):
@@ -185,7 +185,7 @@ def test_get_vector_hits_uses_cpu_fallback_when_api_down():
     """
     Input:  get_embedding returns None (LLM API down);
             CPU_EMBED_FALLBACK enabled; get_cpu_embedding returns a valid vector
-    Output: (hits, True) — CPU embedding used; real vector results returned
+    Output: (hits, True). CPU embedding used. Real vector results returned
     """
     mock_hits = [_make_hit("c1", score=0.85)]
     mock_emb = [0.2] * 768
@@ -207,7 +207,7 @@ def test_get_vector_hits_uses_cpu_fallback_when_api_down():
 def test_get_vector_hits_skips_cpu_fallback_when_disabled():
     """
     Input:  get_embedding returns None; CPU_EMBED_FALLBACK=false (default)
-    Output: ([], False) — semantic rail empty, CPU fallback not attempted
+    Output: ([], False). Semantic rail empty. CPU fallback not attempted
     """
     with patch("flask_app.services.llm.get_embedding", return_value=None), \
          patch("flask_app.config.Config.CPU_EMBED_FALLBACK", False):
@@ -219,7 +219,7 @@ def test_get_vector_hits_skips_cpu_fallback_when_disabled():
 
 
 class _FakeRedis:
-    """Minimal in-memory stand-in for redis.Redis's get/setex, used to exercise
+    """Minimal in-memory stand-in for redis.Redis get/setex, used to exercise
     cached_json's real (non-TESTING-bypassed) read-through path."""
 
     def __init__(self):
@@ -240,7 +240,7 @@ def test_get_vector_hits_cached_shares_one_computation_across_calls():
     Output: the underlying get_vector_hits is invoked only once; both calls
             return the same result
     Details:
-        Regression test for the Set-2 efficiency fix: /api/semantic/vector and
+        Regression test for the Set-2 efficiency fix. /api/semantic/vector and
         /api/semantic/summary both used to call get_vector_hits independently
         for the same query. get_vector_hits_cached wraps it in
         services.cache.cached_json so a second call for the same query reuses
@@ -305,7 +305,7 @@ def test_bm25_body_sort_date_desc():
 def test_bm25_body_collapses_on_url():
     """
     Input: default bm25_body() call
-    Output: body has collapse:{field: url} — one hit per page, not one per
+    Output: body has collapse:{field: url}. One hit per page, not one per
             chunk (SEARCH-001: a page indexed as many chunks sharing one url
             was returning multiple top-level results for the same page)
     """
@@ -328,8 +328,8 @@ def test_execute_bm25_total_uses_distinct_urls_aggregation():
     """
     Input: OpenSearch response with hits.total.value=18 (raw chunk count) but
            aggregations.distinct_urls.value=1 (one distinct page, collapsed)
-    Output: execute_bm25 reports total=1, not 18 — the collapsed, accurate
-            count, not the pre-collapse chunk count
+    Output: execute_bm25 reports total=1, not 18. That is the collapsed,
+            accurate count, not the pre-collapse chunk count
     """
     from flask_app.services.search import execute_bm25
     mock_client = MagicMock()
@@ -367,7 +367,7 @@ def test_bm25_body_by_service_agg_has_distinct_urls_subagg():
     """
     Input: default bm25_body() call
     Output: body's by_service terms aggregation has a nested distinct_urls
-            cardinality sub-aggregation — without it, facet counts would
+            cardinality sub-aggregation. Without it, facet counts would
             keep counting chunks per service instead of distinct pages
             (same pre-/post-collapse mismatch as the top-level total, just
             one level down)
@@ -383,8 +383,8 @@ def test_execute_bm25_sources_use_distinct_urls_subagg():
     """
     Input: a by_service bucket with doc_count=15092 (raw chunk count) but a
            nested distinct_urls sub-agg value of 6516 (distinct pages)
-    Output: sources reports n=6516, not 15092 — matches the real
-            Hanna-Barbera-class discrepancy found live (one heavily-chunked
+    Output: sources reports n=6516, not 15092. Matches the live
+            discrepancy (one heavily-chunked
             service's doc_count exceeded the corrected top-level total)
     """
     from flask_app.services.search import execute_bm25
@@ -430,7 +430,7 @@ def test_get_vector_hits_opensearch_exception_logs_exception():
     Input:  vector_search raises an unexpected exception (e.g. 400 from OpenSearch)
     Output: logger.exception called; function returns ([], False) without propagating
     Details:
-        Regression for Epic 29 — unexpected OpenSearch errors must use logger.exception
+        Regression for Epic 29. Unexpected OpenSearch errors must use logger.exception
         not logger.warning so the full traceback is captured at ERROR level.
     """
     mock_emb = [0.1] * 768
@@ -499,7 +499,7 @@ def test_hybrid_vector_exception_logs_exception():
 def test_build_ai_summary_bm25_failure_logs_exception():
     """
     Input:  bm25_search raises inside _build_ai_summary
-    Output: logger.exception called; function returns None (no context → no summary)
+    Output: logger.exception called; function returns None (no context, no summary)
     Details:
         Regression for Epic 29.
     """
@@ -529,8 +529,8 @@ def test_semantic_results_runs_summary_and_chips_when_llm_up():
     Output: both _build_ai_summary and generate_keywords are invoked and their
             results returned
     Details:
-        Finding #10 — the AI summary and keyword chips run concurrently after
-        get_vector_hits; both must still be called when the LLM is up.
+        Finding #10. The AI summary and keyword chips run concurrently after
+        get_vector_hits. Both must still be called when the LLM is up.
     """
     from flask_app.services import search
 
@@ -554,7 +554,7 @@ def test_semantic_results_skips_generative_legs_when_llm_down():
     Input: get_vector_hits returns hits, is_llm_available False
     Output: neither generative leg is called; summary None, chips empty
     Details:
-        Finding #10 / BUG-001 — gate the generative legs on the fast cached
+        Finding #10 / BUG-001. Gate the generative legs on the fast cached
         is_llm_available() check so a down LLM does not trigger work.
     """
     from flask_app.services import search

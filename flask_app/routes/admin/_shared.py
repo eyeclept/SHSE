@@ -4,12 +4,11 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Shared building blocks for the admin blueprint package. Holds the cross-cutting
-    pieces that more than one concern module needs: the ``admin_required`` access
-    decorator (used by every route) and the service-health probe/cache
-    (``_check_services``/``_probe_services``), which is called from both health.py
-    (dashboard, /_health, index ops) and targets.py (targets list, edit). Lifting
-    these here avoids sibling imports between concern modules.
+    Shared building blocks for the admin blueprint package. Holds pieces that
+    more than one concern module needs: the admin_required access decorator
+    (used by every route) and the service-health probe/cache
+    (_check_services / _probe_services). health.py and targets.py both call
+    the probe. This module avoids sibling imports between concern modules.
 """
 # Imports
 import logging
@@ -25,8 +24,8 @@ from sqlalchemy import text
 logger = logging.getLogger(__name__)
 
 _PROBE_TIMEOUT = 3   # seconds per health probe
-_HEALTH_TTL = 5      # seconds; a short-TTL snapshot collapses the 5s /_health
-                     # poll and the list/edit page badges into one sweep/window
+_HEALTH_TTL = 5      # seconds. Short TTL shares one probe across the
+                     # 5s /_health poll and the list/edit page badges
 
 
 # Functions
@@ -54,9 +53,9 @@ def _check_services():
     Output: dict {service: {status, latency_ms, message}}
     Details:
         Returns a short-TTL cached snapshot of _probe_services(). The dashboard,
-        the 5s /_health HTMX poll, and the targets/index list and edit pages all
-        call this, so caching means one real sweep per _HEALTH_TTL window instead
-        of a full probe per page load. Bypassed under Flask TESTING.
+        the 5s /_health HTMX poll, and the targets list and edit pages all call
+        this. Caching means one real sweep per _HEALTH_TTL window. Tests skip
+        the cache.
     """
     from flask_app.services.cache import cached_json
     return cached_json("shse:health", _HEALTH_TTL, _probe_services)
@@ -67,23 +66,20 @@ def _probe_services():
     Input: None
     Output: dict {service: {status, latency_ms, message}}
     Details:
-        Probes OpenSearch, Nutch, LLM API, Redis, and MariaDB with short
-        timeouts. Returns 'up', 'down', or 'degraded' per service.
-        All exceptions are caught so a single unreachable service never
-        prevents the dashboard from rendering.
+        Probes OpenSearch, Nutch, LLM API, Redis, Celery, MariaDB, and SSO.
+        Returns up, down, degraded, or disabled per service.
+        Each probe catches its own errors so one failure does not stop the rest.
     """
     from concurrent.futures import ThreadPoolExecutor
     from flask_app.services.opensearch import get_client as os_client
     from flask_app.config import Config
     from flask_app import db
 
-    # Each probe is independent and self-contained: it catches its own
-    # exceptions and returns a (key, result) tuple, so it is safe to run
-    # concurrently. The six network probes below are dispatched to a thread
-    # pool; the MariaDB probe stays on the request thread because db.session is
-    # request/thread-scoped and must not be touched from a pool worker. Running
-    # them concurrently bounds the total wait at roughly one _PROBE_TIMEOUT
-    # instead of the sum of all probe timeouts.
+    # Each probe is independent. It catches its own exceptions and returns a
+    # (key, result) tuple, so it is safe to run concurrently. The six network
+    # probes run in a thread pool. The MariaDB probe stays on the request
+    # thread because db.session is request-scoped. Concurrent probes bound
+    # the wait to about one _PROBE_TIMEOUT, not the sum of all timeouts.
 
     def _probe_opensearch():
         try:

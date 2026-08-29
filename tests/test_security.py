@@ -24,7 +24,7 @@ _STATIC_DIR = os.path.join(_PROJECT_ROOT, "flask_app", "static")
 def _writable_log_dir(tmp_path, monkeypatch):
     """
     Input: tmp_path, monkeypatch fixtures
-    Output: None — sets SHSE_LOG_DIR to a writable temp dir for every test here
+    Output: None. Sets SHSE_LOG_DIR to a writable temp dir for every test here
     Details:
         The tests that call the real create_app() construct a RotatingFileHandler
         on <repo>/logs/flask.log. On the app VM that file is owned by the root
@@ -247,7 +247,7 @@ def test_create_app_refuses_weak_secret_key(monkeypatch):
     Input:  Config.SECRET_KEY monkeypatched to each weak/placeholder value
     Output: create_app() raises RuntimeError before any DB work
     Details:
-        30f #5 — a known signing key allows session-cookie forgery (privilege
+        30f #5. A known signing key allows session-cookie forgery (privilege
         escalation). create_app must fail fast rather than boot with a forgeable
         key. The guard runs immediately after config load, before db.init_app or
         the admin seed, so no DB is touched. app.testing is False here because
@@ -267,9 +267,9 @@ def test_create_app_allows_weak_secret_key_in_testing(monkeypatch):
     Input:  Config with a weak SECRET_KEY but TESTING enabled
     Output: the SECRET_KEY guard does not fire (no RuntimeError from the guard)
     Details:
-        30f #5 — the fail-fast guard is gated on `not app.testing` so the test
+        30f #5. The fail-fast guard is gated on `not app.testing` so the test
         suite (and any explicit testing context) is never blocked by it. We only
-        assert the guard itself does not raise; later DB-dependent steps are out
+        assert the guard itself does not raise. Later DB-dependent steps are out
         of scope and patched away.
     """
     import flask_app
@@ -295,7 +295,7 @@ def test_create_app_refuses_passwordless_redis_on_network_host(monkeypatch):
     Input:  Config with a blank REDIS_PASSWORD and a non-loopback REDIS_HOST
     Output: create_app() raises RuntimeError before any DB work
     Details:
-        30f #9 — Redis is the Celery broker; an unauthenticated, network-reachable
+        30f #9. Redis is the Celery broker. An unauthenticated, network-reachable
         instance allows task injection (worker code execution). create_app refuses
         to boot in that configuration. A valid SECRET_KEY is set so the earlier
         SECRET_KEY guard does not mask this one.
@@ -315,7 +315,7 @@ def test_create_app_allows_passwordless_redis_on_loopback(monkeypatch):
     Input:  blank REDIS_PASSWORD but a loopback REDIS_HOST (development)
     Output: the Redis guard does not fire
     Details:
-        30f #9 — a passwordless Redis on localhost is a dev convenience and is
+        30f #9. A passwordless Redis on localhost is a dev convenience and is
         permitted. We stop create_app right after the guards (sentinel on
         db.init_app) so the test never needs a live DB.
     """
@@ -341,7 +341,7 @@ def test_proxyfix_trusts_one_forwarded_hop(monkeypatch):
     Input:  an app built by create_app(); a request carrying X-Forwarded-For
     Output: request.remote_addr reflects the forwarded client IP, not the peer
     Details:
-        30f #7 — behind Nginx, ProxyFix(x_for=1) must surface the real client IP
+        30f #7. Behind Nginx, ProxyFix(x_for=1) must surface the real client IP
         so the IP-keyed login rate limit and audit logs are meaningful. Strong
         SECRET_KEY and loopback Redis are set so the startup guards pass.
     """
@@ -370,8 +370,8 @@ def test_create_app_logging_handler_is_idempotent(monkeypatch):
     Input:  create_app() called twice in the same process
     Output: the root logger gains no additional flask.log handler on the 2nd call
     Details:
-        30f #12 — create_app must not stack a new RotatingFileHandler each call;
-        otherwise a worker that rebuilds its app writes every log line N times.
+        30f #12. create_app must not stack a new RotatingFileHandler each call.
+        Otherwise a worker that rebuilds its app writes every log line N times.
     """
     import logging
     from logging.handlers import RotatingFileHandler

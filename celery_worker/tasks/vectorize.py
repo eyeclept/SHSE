@@ -97,7 +97,7 @@ def _embed_page(hits, llm_session):
         dict {doc_id: embedding or None}, one entry per hit
     Details:
         Oversized docs (exceed _SAFE_EMBED_TOKENS) go through _embed_text
-        individually, unchanged — that path already sub-chunks and batches
+        individually, unchanged - that path already sub-chunks and batches
         internally. Normal-sized docs, the common case, are embedded together
         in a single get_embeddings_batch() call instead of one HTTP round trip
         per document, mirroring the same batching this loop already does on
@@ -149,7 +149,7 @@ def _vectorize_pending_impl(os_client=None, llm_session=None, page_size=100):
 
     client = os_client or get_client()
 
-    # Stream pages and process immediately — search_after cursor means updating
+    # Stream pages and process immediately - search_after cursor means updating
     # a doc never shifts the offsets of unseen docs, so two-phase collection
     # is no longer needed and we avoid loading the full pending set into RAM.
     attempted_count = 0
@@ -211,11 +211,11 @@ def vectorize_pending(_os_client=None, _llm_session=None, _page_size=100, _db_se
         _page_size   - injectable page size (tests only)
         _db_session  - injectable SQLAlchemy session (tests only; skips CrawlJob tracking)
     Output:
-        int — number of documents successfully vectorized
+        int - number of documents successfully vectorized
     Details:
-        Creates a CrawlJob(kind='vectorize') row, runs _vectorize_pending_impl,
-        and updates the job status on completion. When _db_session is provided
-        (tests only), CrawlJob tracking is skipped.
+        Runs _vectorize_pending_impl. When _db_session is set (tests), skips
+        CrawlJob tracking. Otherwise writes a CrawlJob(kind='vectorize') row
+        after work, unless attempted_count is 0 (no pending docs, no row).
     """
     if _db_session is not None:
         vectorized, attempted = _vectorize_pending_impl(
@@ -228,7 +228,7 @@ def vectorize_pending(_os_client=None, _llm_session=None, _page_size=100, _db_se
     app, _db = _build_app_context()
     with app.app_context():
         # Run the work first, then record a CrawlJob only when there is something
-        # to report. An empty no-op run (nothing pending) creates no row — those
+        # to report. An empty no-op run (nothing pending) creates no row - those
         # otherwise flood the jobs list, since this task is dispatched after every
         # crawl and most runs find nothing to vectorize (BF-pending).
         started = datetime.utcnow()

@@ -15,7 +15,7 @@ from datetime import datetime
 
 from celery.utils.log import get_task_logger
 from celery_worker.app import celery
-from flask_app.services.nutch import _discover_urls
+from flask_app.services.nutch import iter_discovered_pages
 from flask_app.services.opensearch import index_document, delete_stale, create_index
 from flask_app.config import Config
 from celery_worker.tasks.utils import _build_app_context
@@ -39,9 +39,9 @@ def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None
         nutch_session - optional requests.Session for Nutch (injectable for tests)
         os_client     - optional OpenSearch client (injectable for tests)
         incremental   - bool, see _nutch_crawl. Only valid for target_type in
-                        ("service", "network") — raises otherwise.
+                        ("service", "network") - raises otherwise.
     Output:
-        int — CrawlJob id of the created job
+        int - CrawlJob id of the created job
     Details:
         Creates a CrawlJob, routes to the correct harvest implementation, then
         updates the job status on success or failure.
@@ -131,14 +131,14 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
                         at the end, since every reachable page was re-visited.
                         True: resume from target.frontier_state's leftover
                         queue instead of the seed (or start at the seed if no
-                        frontier is saved yet), and skip delete_stale — this
+                        frontier is saved yet), and skip delete_stale - this
                         run only touches a slice of the known pages, so
                         anything not re-visited is NOT necessarily gone.
     Output: None
     Details:
         BFS-crawls the target, discovers same-host pages up to max_depth,
         fetches each page's text, and indexes it to OpenSearch. Nutch is not
-        used for URL discovery; _discover_urls handles link extraction
+        used for URL discovery; iter_discovered_pages handles link extraction
         directly so no Nutch PARSE step is required.
         Both modes persist the leftover (discovered-but-unfetched) frontier
         onto target.frontier_state so a later incremental run can continue
@@ -173,25 +173,32 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
             return
 
     depth = target.crawl_depth if target.crawl_depth is not None else Config.NUTCH_DEFAULT_DEPTH
-    # with_text=True: each page is fetched once during discovery and its text is
-    # returned alongside the URL, so we don't fetch every page a second time here.
-    pages, leftover_queue = _discover_urls(
+    # Streamed: each page is fetched once during discovery and yielded with its
+    # text, so we neither fetch a page twice nor hold every page's text in
+    # memory at once (the latter OOM-killed a 20k-URL crawl on this 3.6GiB host).
+    pages = iter_discovered_pages(
         seed_url, tls_verify=tls_ok, max_depth=depth,
-        max_urls=Config.NUTCH_MAX_URLS, with_text=True,
+        max_urls=Config.NUTCH_MAX_URLS,
         resume_queue=resume_queue,
     )
-    if not pages:
-        raise RuntimeError(
-            f"_discover_urls returned no reachable URLs from seed {seed_url!r} — "
-            "check network connectivity between the crawler and the target host "
-            "(e.g. Docker cannot reach the target network)"
-        )
-    logger.info("_nutch_crawl: discovered %d URL(s) from seed %s", len(pages), seed_url)
 
     documents_indexed = 0
-    total_urls = len(pages)
+    pages_seen = 0
     last_progress = -1
-    for i, (url, title, page_text) in enumerate(pages):
+    # The streamed crawl does not know the page total up front, so progress is
+    # measured against this run's max_urls budget instead of len(pages).
+    budget = max(1, Config.NUTCH_MAX_URLS)
+    leftover_queue = []
+    while True:
+        try:
+            url, title, page_text = next(pages)
+        except StopIteration as stop:
+            # A generator's return value arrives as StopIteration.value; here
+            # that is the leftover (discovered-but-unfetched) frontier.
+            leftover_queue = stop.value or []
+            break
+
+        pages_seen += 1
         if not page_text or page_text == url:
             logger.warning("_nutch_crawl: skipping %s — no text extracted", url)
         else:
@@ -210,18 +217,28 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
         # Commit progress only when the integer percentage actually advances,
         # so a large crawl does ~90 DB writes instead of one per URL.
         if job is not None and db_session is not None:
-            pct = min(90, int((i + 1) / total_urls * 90))
+            pct = min(90, int(pages_seen / budget * 90))
             if pct != last_progress:
                 job.progress = pct
                 db_session.commit()
                 last_progress = pct
 
+    if pages_seen == 0:
+        raise RuntimeError(
+            f"iter_discovered_pages yielded no reachable URLs from seed {seed_url!r} — "
+            "check network connectivity between the crawler and the target host "
+            "(e.g. Docker cannot reach the target network)"
+        )
     if documents_indexed == 0:
         raise RuntimeError(
-            f"_nutch_crawl indexed 0 documents from {len(pages)} discovered URL(s) "
+            f"_nutch_crawl indexed 0 documents from {pages_seen} discovered URL(s) "
             f"(seed {seed_url!r}) — all pages returned no extractable text"
         )
-    logger.info("_nutch_crawl: indexed %d document(s) for target '%s'", documents_indexed, nickname)
+    logger.info(
+        "_nutch_crawl: indexed %d document(s) from %d page(s) for target '%s'; "
+        "%d URL(s) left in the frontier",
+        documents_indexed, pages_seen, nickname, len(leftover_queue),
+    )
 
     target.frontier_state = json.dumps(leftover_queue)
     if db_session is not None:
@@ -243,7 +260,7 @@ def _oai_fetch(base_url, endpoint, resumption_token=None):
     Details:
         Makes a direct HTTP GET to the OAI-PMH ListRecords endpoint.
         Parses Dublin Core (oai_dc) records with stdlib xml.etree.ElementTree.
-        Follows resumption tokens for paginated repositories.
+        Returns the next resumption token when the repository paginates.
     """
     import xml.etree.ElementTree as ET
     import urllib.parse
@@ -318,13 +335,11 @@ def _harvest_oai_impl(target, os_client=None, _docs=None):
         _docs     - injectable doc list for tests; None uses real OAI-PMH fetch
     Output: None
     Details:
-        Fetches records via OAI-PMH ListRecords (oai_dc format), following
-        resumption tokens. Indexes each record with source_type="oai-pmh".
-        Each resumption-token batch is indexed as it arrives rather than
-        buffering the whole repository in memory first, so a large repository
-        (tens/hundreds of thousands of records) does not risk OOM on the worker.
-        The _docs test-injection path is already a full in-memory list, so it is
-        indexed directly without streaming.
+        Fetches records via OAI-PMH ListRecords (oai_dc format).
+        Indexes each record with source_type="oai-pmh".
+        Indexes each resumption-token batch as it arrives.
+        Does not buffer the whole repository in memory.
+        The _docs test path is already a full list, so it indexes directly.
     """
     nickname = target.nickname or str(target.id)
     run_start = datetime.utcnow().isoformat()
@@ -350,7 +365,7 @@ def _feed_fetch(base_url, feed_path):
         base_url  - str, site base URL
         feed_path - str, feed path (e.g. /rss, /feed.atom)
     Output:
-        list[{url, title, text}] — one entry per feed item
+        list[{url, title, text}] - one entry per feed item
     Details:
         Fetches the RSS/Atom feed with stdlib urllib.request and parses with
         xml.etree.ElementTree. Handles both RSS 2.0 and Atom 1.0 formats.
@@ -439,7 +454,7 @@ def _push_api_content_impl(target, os_client=None, _docs=None):
         Dynamically imports flask_app.adapters.{target.adapter} and calls
         its fetch(target) function. The adapter returns a list of
         {url, title, text} dicts. Each doc is indexed with source_type="api-push".
-        Import errors and fetch failures are swallowed — the task does not fail
+        Import errors and fetch failures are logged. The task does not fail
         because of a missing or broken adapter.
     """
     nickname = target.nickname or str(target.id)
@@ -485,7 +500,7 @@ def crawl_target(target_id, _db_session=None, _nutch_session=None, _os_client=No
         _db_session    - injectable SQLAlchemy session (tests only)
         _nutch_session - injectable requests.Session for Nutch (tests only)
         _os_client     - injectable OpenSearch client (tests only)
-    Output: int — CrawlJob id
+    Output: int - CrawlJob id
     Details:
         Creates a CrawlJob row, routes to the appropriate harvest function based
         on target_type, and updates the job status on completion.
@@ -505,7 +520,7 @@ def crawl_incremental(target_id, _db_session=None, _nutch_session=None, _os_clie
         _db_session    - injectable SQLAlchemy session (tests only)
         _nutch_session - injectable requests.Session for Nutch (tests only)
         _os_client     - injectable OpenSearch client (tests only)
-    Output: int — CrawlJob id
+    Output: int - CrawlJob id
     Details:
         Resumes BFS discovery from target.frontier_state (the leftover queue
         from the last crawl/incremental run) instead of restarting at the
@@ -531,7 +546,7 @@ def crawl_all(_db_session=None):
     """
     Input:
         _db_session - injectable SQLAlchemy session (tests only)
-    Output: list[str] — Celery AsyncResult IDs of dispatched crawl_target tasks
+    Output: list[str] - Celery AsyncResult IDs of dispatched crawl_target tasks
     Details:
         Queries all CrawlerTarget rows and dispatches crawl_target.delay() for each.
     """
@@ -560,7 +575,7 @@ def scheduled_crawl(nickname, _db_session=None, _nutch_session=None, _os_client=
         _db_session    - injectable SQLAlchemy session (tests only)
         _nutch_session - injectable requests.Session for Nutch (tests only)
         _os_client     - injectable OpenSearch client (tests only)
-    Output: int — CrawlJob id, or None if no target found
+    Output: int - CrawlJob id, or None if no target found
     Details:
         Celery Beat entry point. Looks up the target by nickname and
         calls _crawl_target_impl directly (avoiding a second task dispatch).

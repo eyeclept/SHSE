@@ -570,7 +570,7 @@ def test_webauthn_remove_credential_deletes_row(twofa_app):
 def test_duplicate_credential_id_is_rejected(twofa_app):
     """
     Input:  Two WebAuthnCredential rows with the same credential_id bytes
-    Output: IntegrityError (or OperationalError) raised on flush — unique constraint enforced
+    Output: IntegrityError (or OperationalError) raised on flush. Unique constraint enforced
     Details:
         credential_id has unique=True on the DB column. Attempting to insert
         a second row with the same bytes must raise a DB integrity error.

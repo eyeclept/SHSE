@@ -7,8 +7,11 @@ Description:
     Inline answer card dispatcher. Tries each adapter in priority order and
     returns the first match as (answer_card, ai_context). Adapters:
       1. Dictionary (OED via stardict.py)
-      2. Date / time (datetime_cards.py)
-      3. Calculator (calculator_cards.py)
+      2. Translation (translate.py)
+      3. Date / time (datetime_cards.py)
+      4. Calculator (calculator_cards.py)
+      5. Unit converter (unit_converter_cards.py)
+      6. Weather (weather_cards.py)
 
     All adapters share the same return contract: (dict|None, str|None).
     Callers import build_inline_card() from this module rather than
@@ -40,7 +43,7 @@ _ADAPTERS = [
 # Functions
 def build_inline_card(q: str) -> tuple:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
         Iterates adapters in priority order. Returns on the first non-None

@@ -28,7 +28,7 @@ _ZIM_PATH = "/content/wikipedia_en_100_nopic_2026-04"
 def _kiwix_up():
     """
     Input: None
-    Output: bool — True if Kiwix server responds at the expected URL
+    Output: bool. True if Kiwix server responds at the expected URL
     """
     try:
         r = requests.get(_KIWIX_BASE, timeout=3)
@@ -77,7 +77,7 @@ def test_kiwix_content_root_accessible():
     Output: None
     Details:
         The ZIM content root redirects (302) to the ZIM's main page, which
-        then returns 200 HTML. Verifies the ZIM is mounted and parseable.
+        then returns 200 HTML. Confirms the ZIM is mounted and parseable.
     """
     r = requests.get(f"{_KIWIX_BASE}{_ZIM_PATH}/", timeout=5, allow_redirects=True)
     assert r.status_code == 200
@@ -103,7 +103,7 @@ def test_kiwix_article_readable():
     assert "text/html" in r.headers.get("Content-Type", "")
     body = r.text.lower()
     assert "animal" in body
-    # Should contain actual article prose, not just navigation chrome
+    # Must contain actual article prose, not just navigation chrome
     assert len(r.text) > 5000
 
 
@@ -112,8 +112,8 @@ def test_kiwix_article_contains_text_body():
     Input: None
     Output: None
     Details:
-        Verifies that an article's body contains substantive paragraph text
-        (not just metadata or navigation), confirming the ZIM is being
+        An article body contains real paragraph text
+        (not just metadata or navigation). That confirms the ZIM is
         decompressed correctly and not corrupted.
     """
     r = requests.get(

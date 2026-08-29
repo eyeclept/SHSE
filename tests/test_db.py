@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
 
-from flask_app.config import Config  # noqa: E402 — must load .env first
+from flask_app.config import Config  # noqa: E402  must load .env first
 
 # Functions
 def _get_conn():
@@ -44,7 +44,7 @@ def _get_conn():
 def _db_up():
     """
     Input: None
-    Output: bool — True if MariaDB is reachable with the configured credentials
+    Output: bool. True if MariaDB is reachable with the configured credentials
     Details:
         Probe used by the module-level skip guard so a fresh clone / offline run
         skips these live-DB tests instead of erroring on connect, matching the
@@ -71,7 +71,7 @@ def test_all_tables_exist():
     Input: None
     Output: None
     Details:
-        Connects to MariaDB and verifies that all four application tables are present.
+        Connects to MariaDB and checks that all four application tables are present.
     """
     conn = _get_conn()
     with conn.cursor() as cursor:
@@ -89,7 +89,7 @@ def test_users_schema():
     Input: None
     Output: None
     Details:
-        Verifies that the users table contains all expected columns.
+        The users table contains all expected columns.
     """
     conn = _get_conn()
     with conn.cursor() as cursor:

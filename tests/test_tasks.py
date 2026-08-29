@@ -22,6 +22,25 @@ _TEMPLATE_DIR = os.path.join(_PROJECT_ROOT, "flask_app", "templates")
 _STATIC_DIR = os.path.join(_PROJECT_ROOT, "flask_app", "static")
 
 
+def _fake_pages(pages, leftover=None):
+    """
+    Input:  pages    - list of (url, title, text) tuples the crawl should see
+            leftover - the frontier the generator should return on exhaustion
+    Output: a callable suitable for patch(..., side_effect=...) that returns a
+            fresh generator per call
+    Details:
+        iter_discovered_pages streams pages and returns the leftover frontier
+        as the generator's return value (StopIteration.value). A plain
+        return_value=list mock cannot express that, so tests substitute a real
+        generator function.
+    """
+    def _gen(*_args, **_kwargs):
+        for page in pages:
+            yield page
+        return list(leftover or [])
+    return _gen
+
+
 # Functions
 @pytest.fixture
 def sqlite_app():
@@ -148,7 +167,7 @@ def test_crawl_target_creates_crawl_job(db_session, service_target):
 
     os_client = MagicMock()
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([("http://test.local/", "Sample Title", "sample page text")], [])), \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages", side_effect=_fake_pages([("http://test.local/", "Sample Title", "sample page text")])), \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale"):
         job_id = _crawl_target_impl(
@@ -174,7 +193,7 @@ def test_crawl_target_status_failure_on_exception(db_session, service_target):
     from celery_worker.tasks.crawl import _crawl_target_impl
 
     with patch(
-        "celery_worker.tasks.crawl._discover_urls",
+        "celery_worker.tasks.crawl.iter_discovered_pages",
         side_effect=RuntimeError("network down"),
     ), pytest.raises(RuntimeError):
         _crawl_target_impl(service_target.id, db_session)
@@ -188,14 +207,14 @@ def test_crawl_target_fails_when_no_urls_discovered(db_session, service_target):
     Input: None
     Output: None
     Details:
-        When _discover_urls returns an empty list (e.g. target host unreachable
+        When iter_discovered_pages yields nothing (e.g. target host unreachable
         from Docker), the CrawlJob must be marked failure, not success.
         Reproduces the silent-success bug for hosts on isolated VM networks.
     """
     from flask_app.models.crawl_job import CrawlJob
     from celery_worker.tasks.crawl import _crawl_target_impl
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([], [])), \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages", side_effect=_fake_pages([])), \
          pytest.raises(RuntimeError, match="no reachable URLs"):
         _crawl_target_impl(service_target.id, db_session)
 
@@ -209,7 +228,7 @@ def test_crawl_target_fails_when_no_urls_discovered(db_session, service_target):
 def test_crawl_incremental_resumes_from_saved_frontier(db_session, service_target):
     """
     Input: target.frontier_state pre-populated with a leftover queue
-    Output: _discover_urls is called with resume_queue=that frontier, not None
+    Output: iter_discovered_pages is called with resume_queue=that frontier, not None
     """
     from celery_worker.tasks.crawl import _crawl_target_impl
     import json
@@ -217,15 +236,15 @@ def test_crawl_incremental_resumes_from_saved_frontier(db_session, service_targe
     service_target.frontier_state = json.dumps([["http://svc.lab/next", 1]])
     db_session.commit()
 
-    with patch("celery_worker.tasks.crawl._discover_urls",
-               return_value=([("http://svc.lab/next", "Next Page", "next page text")], [])) as discover_mock, \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages",
+               side_effect=_fake_pages([("http://svc.lab/next", "Next Page", "next page text")])) as discover_mock, \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale") as stale_mock:
         _crawl_target_impl(service_target.id, db_session, incremental=True)
 
     _, kwargs = discover_mock.call_args
     assert kwargs["resume_queue"] == [("http://svc.lab/next", 1)]
-    # Incremental never removes stale docs — it only touched a slice of pages.
+    # Incremental never removes stale docs. It only touched a slice of pages.
     stale_mock.assert_not_called()
 
 
@@ -236,9 +255,9 @@ def test_crawl_incremental_persists_new_frontier(db_session, service_target):
     from celery_worker.tasks.crawl import _crawl_target_impl
     import json
 
-    with patch("celery_worker.tasks.crawl._discover_urls",
-               return_value=([("http://svc.lab/", "Home", "home text")],
-                             [("http://svc.lab/deep", 5)])), \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages",
+               side_effect=_fake_pages([("http://svc.lab/", "Home", "home text")],
+                                       [("http://svc.lab/deep", 5)])), \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale"):
         _crawl_target_impl(service_target.id, db_session, incremental=True)
@@ -250,7 +269,7 @@ def test_crawl_incremental_persists_new_frontier(db_session, service_target):
 def test_crawl_incremental_noop_when_frontier_exhausted(db_session, service_target):
     """
     Input: target.frontier_state == "[]" (previous run discovered everything)
-    Output: job succeeds without calling _discover_urls at all
+    Output: job succeeds without calling iter_discovered_pages at all
     """
     from flask_app.models.crawl_job import CrawlJob
     from celery_worker.tasks.crawl import _crawl_target_impl
@@ -259,7 +278,7 @@ def test_crawl_incremental_noop_when_frontier_exhausted(db_session, service_targ
     service_target.frontier_state = json.dumps([])
     db_session.commit()
 
-    with patch("celery_worker.tasks.crawl._discover_urls") as discover_mock, \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages") as discover_mock, \
          patch("celery_worker.tasks.crawl.delete_stale") as stale_mock:
         job_id = _crawl_target_impl(service_target.id, db_session, incremental=True)
 
@@ -345,7 +364,7 @@ def test_reindex_target_crawls_without_pre_wipe(db_session, service_target):
 
     os_client = MagicMock()
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([("http://test.local/", "Sample Title", "sample page text")], [])), \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages", side_effect=_fake_pages([("http://test.local/", "Sample Title", "sample page text")])), \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale") as stale_mock, \
          patch("flask_app.services.opensearch.delete_by_nickname") as del_mock:
@@ -736,7 +755,7 @@ def test_crawl_job_lifecycle(db_session, service_target):
 
     os_client = MagicMock()
 
-    with patch("celery_worker.tasks.crawl._discover_urls", return_value=([("http://test.local/", "Sample Title", "sample page text")], [])), \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages", side_effect=_fake_pages([("http://test.local/", "Sample Title", "sample page text")])), \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale"):
         job_id = _crawl_target_impl(service_target.id, db_session, None, os_client)
@@ -785,7 +804,7 @@ def test_beat_schedule_loaded_from_db(db_session):
     assert isinstance(entry["schedule"], crontab)
     assert 3 in entry["schedule"].hour
     assert 0 in entry["schedule"].minute
-    assert entry["task"] == "celery_worker.tasks.crawl.crawl_target"
+    assert entry["task"] == "celery_worker.tasks.crawl.scheduled_crawl"
     assert entry["args"] == ["sched-svc"]
 
     # Target with no schedule_yaml must not appear

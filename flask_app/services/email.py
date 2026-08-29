@@ -5,7 +5,7 @@ Email: eyeclept@pm.me
 
 Description:
     Outbound email helper. Wraps smtplib to send plain-text messages.
-    Silently disabled (returns False with a warning log) when SMTP_HOST
+    Disabled (returns False with a warning log) when SMTP_HOST
     is not configured in the environment.
 """
 # Imports

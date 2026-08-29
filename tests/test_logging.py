@@ -4,8 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for Epic 9f — Logging and Observability.
-    Verifies that key failure paths emit WARNING or ERROR log records rather
+    Tests for Epic 9f: Logging and Observability.
+    Key failure paths emit WARNING or ERROR log records rather
     than silently swallowing exceptions. Uses assertLogs. No live services.
 """
 # Imports

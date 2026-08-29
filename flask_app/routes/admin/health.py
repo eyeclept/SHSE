@@ -30,8 +30,7 @@ def _get_index_stats(client=None):
     Output: dict {docs, services, last_crawl, vector_coverage_pct, ...}
     Details:
         Queries OpenSearch for aggregate statistics. Returns zeros on error.
-        Cached in Redis with a short TTL (the admin dashboard reruns this sweep
-        on every load); bypassed under TESTING and when a client is injected.
+        Redis caches the result with a short TTL. Tests skip the cache.
     """
     from flask_app.services.opensearch import get_client
     from flask_app.services.cache import cached_json, STATS_TTL
@@ -243,7 +242,7 @@ def reindex_all_from_index():
     Input: None
     Output: redirect to index_ops page
     Details:
-        Wipes the full OpenSearch index and re-crawls all targets.
+        Dispatches the reindex_all Celery task.
     """
     from celery_worker.tasks.index import reindex_all as celery_reindex_all
     try:

@@ -6,13 +6,13 @@ Email: eyeclept@pm.me
 Description:
     Admin blueprint package. Provides crawl management, index controls, job
     status, system health indicators, and crawler config editing. All routes
-    require admin role; enforced by @admin_required (see _shared.py).
+    require the admin role. The @admin_required decorator in _shared.py
+    enforces that.
 
-    This package is a thin controller: it defines the single ``admin_bp``
-    Blueprint and then imports the per-concern modules so each registers its
-    routes on that same blueprint object. The previous single 1197-line
-    admin.py was split by concern into config/targets/jobs/users/health; URLs,
-    methods, endpoint names (admin.*), and behavior are unchanged.
+    This package is a thin controller. It defines one admin_bp Blueprint.
+    Per-concern modules import that object and register their routes.
+    URLs, methods, endpoint names (admin.*), and behavior are unchanged
+    from the old single admin.py file.
 """
 # Imports
 import logging

@@ -12,5 +12,5 @@ Where target is a CrawlerTarget ORM object and each returned dict has:
     text  - str, plain text content for indexing
 
 The module name must match the `adapter` field on the CrawlerTarget row.
-Example: adapter="discourse_adapter" → flask_app/adapters/discourse_adapter.py
+Example: adapter="discourse_adapter" loads flask_app/adapters/discourse_adapter.py
 """

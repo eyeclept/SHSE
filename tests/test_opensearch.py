@@ -49,10 +49,9 @@ def _reset_index_settings_verified(monkeypatch):
     Input: monkeypatch fixture
     Output: None
     Details:
-        create_index() caches "settings verified" on a module-level flag so
-        repeated calls within a process skip a redundant put_settings PUT.
-        Reset it before every test in this module so tests don't leak that
-        cached state into each other.
+        create_index() caches "settings verified" on a module-level flag.
+        Repeated calls in one process skip a redundant put_settings PUT.
+        Reset the flag before every test so cached state does not leak.
     """
     import flask_app.services.opensearch as _os_mod
     monkeypatch.setattr(_os_mod, "_index_settings_verified", False)
@@ -63,7 +62,7 @@ def test_index_created(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies create_index sends the correct mapping body and returns an
+        create_index sends the correct mapping body and returns an
         acknowledged response when the index does not yet exist.
     """
     mock_client.indices.exists.return_value = False
@@ -86,7 +85,7 @@ def test_index_already_exists_is_noop(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies create_index skips the create call and returns a stable
+        create_index skips the create call and returns a stable
         response when the index already exists.
     """
     mock_client.indices.exists.return_value = True
@@ -102,11 +101,10 @@ def test_index_already_exists_applies_settings_once_per_process(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Regression test for efficiency finding #3 (03-crawl-indexing-pipeline):
-        put_settings was previously issued on every create_index() call, even
-        though the index is never deleted by this app and the setting never
-        changes. First call (index exists) applies it once; a second call
-        within the same process must not repeat the PUT.
+        put_settings used to run on every create_index() call.
+        This app never deletes the index and the setting never changes.
+        The first call (index exists) applies it once.
+        A second call in the same process must not repeat the PUT.
     """
     mock_client.indices.exists.return_value = True
 
@@ -123,9 +121,9 @@ def test_index_schema_fields():
     Input: None
     Output: None
     Details:
-        Verifies the mapping constant contains all eleven required fields with
-        correct types, including source_type and content_hash. Runs without a
-        network connection.
+        The mapping constant has all twelve required fields with
+        the correct types, including source_type and content_hash.
+        This test does not use a network connection.
     """
     props = INDEX_BODY["mappings"]["properties"]
 
@@ -149,8 +147,8 @@ def test_bm25(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies bm25_search sends a bool/should query containing a match_phrase
-        boost on title and a multi_match best_fields across text and title
+        bm25_search sends a bool/should query with a match_phrase
+        boost on title and a multi_match best_fields on text and title
         (title boosted 2x) with fuzziness=AUTO and prefix_length=1.
     """
     fake_hits = [
@@ -185,7 +183,7 @@ def test_bm25_returns_empty_on_no_hits(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies bm25_search returns an empty list when OpenSearch returns
+        bm25_search returns an empty list when OpenSearch returns
         zero hits.
     """
     mock_client.search.return_value = {"hits": {"hits": []}}
@@ -200,7 +198,7 @@ def test_chunk_text_splits_at_boundary():
     Input: None
     Output: None
     Details:
-        Verifies _chunk_text splits a word list at exactly the given boundary
+        _chunk_text splits a word list at exactly the given boundary
         with overlap=0 (no overlap). Word counts and chunk count match the
         original non-overlapping behaviour.
     """
@@ -221,7 +219,7 @@ def test_chunk_text_empty_string():
     Input: None
     Output: None
     Details:
-        Verifies _chunk_text returns an empty list for an empty input string.
+        _chunk_text returns an empty list for an empty input string.
     """
     assert _chunk_text("") == []
 
@@ -231,15 +229,15 @@ def test_chunk_text_overlap(monkeypatch):
     Input: None
     Output: None
     Details:
-        Verifies overlapping chunks: adjacent chunks share exactly `overlap`
-        words. Monkeypatches _enc so the token-count failover never fires,
-        isolating the overlap logic from the token-limit path.
+        Adjacent chunks share exactly `overlap` words.
+        Monkeypatches _enc so the token-count failover never fires.
+        That isolates the overlap logic from the token-limit path.
     """
     from flask_app.services import opensearch as os_mod
 
     # Disable token failover for this test
     monkeypatch.setattr(os_mod, "_enc", type("FakeEnc", (), {
-        "encode": staticmethod(lambda text: [0])   # always 1 token → never fails over
+        "encode": staticmethod(lambda text: [0])   # always 1 token. Failover never runs.
     })())
 
     overlap = 50
@@ -274,12 +272,11 @@ def test_chunk_text_token_failover(monkeypatch):
     Details:
         When a chunk exceeds _SAFE_EMBED_TOKENS, _append_safe_chunks recursively
         halves it. Monkeypatches _enc.encode to simulate a token-dense chunk
-        (3 tokens per word) so the failover fires without needing actual
-        over-dense content.
+        (3 tokens per word) so the failover fires without real dense content.
     """
     from flask_app.services import opensearch as os_mod
 
-    # Simulate 3 tokens per word so 800-word chunks = 2400 tokens > 1600
+    # Simulate 3 tokens per word so 800-word chunks = 2400 tokens, over 1600
     monkeypatch.setattr(os_mod, "_enc", type("FakeEnc", (), {
         "encode": staticmethod(lambda text: list(range(len(text.split()) * 3)))
     })())
@@ -288,9 +285,9 @@ def test_chunk_text_token_failover(monkeypatch):
     text = " ".join(words)
     chunks = _chunk_text(text, chunk_size=800, overlap=0)
 
-    # Each 800-word chunk tokenises to 2400 (> 1600) so gets halved:
-    # 800 → two 400-word pieces → each 1200 tokens (< 1600) → no further split
-    # Two original chunks × 2 halves = 4 chunks total
+    # Each 800-word chunk tokenises to 2400 (> 1600) so it is halved:
+    # 800 becomes two 400-word pieces. Each is 1200 tokens (< 1600). No more split.
+    # Two original chunks times 2 halves = 4 chunks total
     assert len(chunks) == 4
     assert all(len(c.split()) == 400 for c in chunks)
 
@@ -300,7 +297,7 @@ def test_index_doc(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies index_document splits text into 800-word chunks, issues one
+        index_document splits text into 800-word chunks, issues one
         mget and one bulk call, and stores vectorized=false and embedding=null
         on every chunk. mget returns found=False to simulate new documents.
     """
@@ -347,7 +344,7 @@ def test_deferred_index(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies that when embeddings=None (LLM API unavailable), index_document
+        When embeddings=None (LLM API unavailable), index_document
         stores the chunk with vectorized=false and embedding=null via a single
         bulk call. mget returns found=False to simulate a new document.
     """
@@ -385,7 +382,7 @@ def test_index_doc_with_embeddings(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies that when embeddings are supplied, the chunk is stored with
+        When embeddings are supplied, the chunk is stored with
         vectorized=true and the correct embedding vector via bulk.
         mget returns found=False to simulate a new document.
     """
@@ -419,10 +416,10 @@ def test_idempotent_upsert(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies three cases via mget + bulk:
-        1. Matching content_hash — bulk update with crawled_at only, no last_changed_at.
-        2. Stale content_hash — bulk index with full doc including last_changed_at.
-        3. New document (found=False) — bulk index with full doc including last_changed_at.
+        Three cases via mget + bulk:
+        1. Matching content_hash: bulk update with crawled_at only, no last_changed_at.
+        2. Stale content_hash: bulk index with full doc including last_changed_at.
+        3. New document (found=False): bulk index with full doc including last_changed_at.
     """
     from flask_app.services.opensearch import CHUNK_ALGO_VERSION
 
@@ -444,7 +441,7 @@ def test_idempotent_upsert(mock_client):
             client=mock_client,
         )
 
-    # ── Case 1: matching hash — crawled_at update only ──────────────────────
+    # ── Case 1: matching hash: crawled_at update only ──────────────────────
     mock_client.mget.return_value = {"docs": [
         {"_id": doc_id, "found": True,
          "_source": {"content_hash": expected_hash, "chunk_algo": CHUNK_ALGO_VERSION}},
@@ -462,7 +459,7 @@ def test_idempotent_upsert(mock_client):
     assert "last_changed_at" not in update_doc["doc"]
     assert responses == []
 
-    # ── Case 2: stale hash — full re-index with both timestamps ─────────────
+    # ── Case 2: stale hash: full re-index with both timestamps ─────────────
     mock_client.reset_mock()
     mock_client.mget.return_value = {"docs": [
         {"_id": doc_id, "found": True, "_source": {"content_hash": "stale_hash"}},
@@ -479,7 +476,7 @@ def test_idempotent_upsert(mock_client):
     assert written_doc["last_changed_at"] == "2026-04-23T00:00:00"
     assert len(responses) == 1
 
-    # ── Case 3: new document (found=False) — full index with both timestamps ─
+    # ── Case 3: new document (found=False): full index with both timestamps ─
     mock_client.reset_mock()
     mock_client.mget.return_value = {"docs": [{"_id": doc_id, "found": False}]}
     mock_client.bulk.return_value = {"items": [{"index": {"_id": doc_id}}], "errors": False}
@@ -497,7 +494,7 @@ def test_vector_search(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies vector_search sends a knn query against the embedding field
+        vector_search sends a knn query against the embedding field
         with the correct vector and k, and returns the hits list.
     """
     fake_hits = [
@@ -522,10 +519,10 @@ def test_paginate_unvectorized(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies get_unvectorized sends a term query for vectorized=false using
+        get_unvectorized sends a term query for vectorized=false using
         search_after cursor pagination (no from/size), and returns the hits list.
-        Also verifies search_after is omitted on the first call and included on
-        subsequent calls, and an empty list is returned when no hits remain.
+        search_after is omitted on the first call and included on later calls.
+        An empty list is returned when no hits remain.
     """
     fake_hits = [
         {"_id": "1", "_source": {"text": "chunk one", "vectorized": False}, "sort": [1]},
@@ -533,7 +530,7 @@ def test_paginate_unvectorized(mock_client):
     ]
     mock_client.search.return_value = {"hits": {"hits": fake_hits}}
 
-    # first page — no search_after in body
+    # first page: no search_after in body
     results = get_unvectorized(search_after=None, page_size=2, client=mock_client)
     body = mock_client.search.call_args.kwargs.get("body") or mock_client.search.call_args.args[0]
     assert "from" not in body
@@ -542,7 +539,7 @@ def test_paginate_unvectorized(mock_client):
     assert body["query"]["term"]["vectorized"] is False
     assert results == fake_hits
 
-    # second page — search_after passed through
+    # second page: search_after passed through
     get_unvectorized(search_after=[2], page_size=2, client=mock_client)
     body = mock_client.search.call_args.kwargs.get("body") or mock_client.search.call_args.args[0]
     assert body.get("search_after") == [2]
@@ -558,9 +555,9 @@ def test_wipe_index(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies wipe_index sends a match_all delete-by-query and returns the
-        response containing a deleted count. Confirms the index is targeted and
-        that no query filter restricts the deletion.
+        wipe_index sends a match_all delete-by-query and returns the
+        response containing a deleted count. The index is targeted.
+        No query filter restricts the deletion.
     """
     mock_client.delete_by_query.return_value = {"deleted": 42, "failures": []}
 
@@ -580,9 +577,9 @@ def test_delete_by_nickname(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies delete_by_nickname sends a term query on service_nickname and
-        that only documents matching that exact value would be deleted, confirmed
-        by inspecting the query body passed to delete_by_query.
+        delete_by_nickname sends a term query on service_nickname.
+        Only documents matching that exact value would be deleted.
+        The test inspects the query body passed to delete_by_query.
     """
     mock_client.delete_by_query.return_value = {"deleted": 3, "failures": []}
 
@@ -601,9 +598,9 @@ def test_stale_removal(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies delete_stale sends a bool/must query combining a term filter on
-        service_nickname and a range filter on crawled_at lt run_start, targeting
-        the correct index. Confirms the deleted count is returned.
+        delete_stale sends a bool/must query combining a term filter on
+        service_nickname and a range filter on crawled_at lt run_start.
+        The query targets the correct index. The deleted count is returned.
     """
     run_start = "2026-04-23T10:00:00"
     mock_client.delete_by_query.return_value = {"deleted": 5, "failures": []}
@@ -629,7 +626,7 @@ def test_vector_search_returns_empty_on_no_hits(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        Verifies vector_search returns an empty list when OpenSearch returns
+        vector_search returns an empty list when OpenSearch returns
         zero hits.
     """
     mock_client.search.return_value = {"hits": {"hits": []}}
@@ -644,9 +641,9 @@ def test_tls_kwargs_unverified_without_ca(monkeypatch):
     Input:  INTERNAL_TLS_VERIFY True but no CA bundle
     Output: {"verify_certs": False} (cannot verify a self-signed cert with no CA)
     Details:
-        30f #8 — the previously dead INTERNAL_TLS_VERIFY knob now controls
-        verification, but only when a CA bundle is supplied; without one the
-        connection falls back to unverified so existing self-signed deployments
+        30f #8. INTERNAL_TLS_VERIFY now controls verification, but only
+        when a CA bundle is supplied. Without a bundle the connection
+        falls back to unverified so existing self-signed deployments
         are not broken.
     """
     from flask_app.services.opensearch import _tls_kwargs
@@ -678,3 +675,75 @@ def test_tls_kwargs_unverified_when_disabled(monkeypatch):
     monkeypatch.setattr(Config, "INTERNAL_TLS_VERIFY", False)
     monkeypatch.setattr(Config, "INTERNAL_TLS_CA", "/some/ca.pem")
     assert _tls_kwargs() == {"verify_certs": False}
+
+
+def test_index_document_recovers_from_transient_bulk_rejection(mock_client):
+    """
+    Input:  first client.bulk() call reports errors=True with one item status 429
+            (OpenSearch bulk queue full — the routine failure mode under a large
+            crawl's write volume); the retry of just that item succeeds
+    Output: both chunks end up indexed; bulk() is called twice (initial + 1 retry);
+            index_document does not drop or silently miscount the retried chunk
+    Details:
+        Regression test for finding #1 (crawler not reliably submitting crawled
+        pages to OpenSearch): the previous implementation returned
+        resp.get("items", []) unchecked, so a 429-rejected item was counted as
+        indexed even though OpenSearch never wrote it.
+    """
+    mock_client.mget.return_value = {"docs": [
+        {"_id": "a", "found": False}, {"_id": "b", "found": False},
+    ]}
+    mock_client.bulk.side_effect = [
+        {"errors": True, "items": [
+            {"index": {"_id": "a", "status": 201}},
+            {"index": {"_id": "b", "status": 429, "error": "rejected execution — queue full"}},
+        ]},
+        {"errors": False, "items": [{"index": {"_id": "b", "status": 201}}]},
+    ]
+
+    with patch("time.sleep") as mock_sleep:
+        words = ["one"] * 450 + ["two"] * 450
+        text = " ".join(words)
+        responses = index_document(
+            url="http://kiwix/wiki/Article", port=8082, title="Article",
+            crawled_at="2026-08-26T00:00:00", service_nickname="kiwix",
+            content_type="text/html", text=text, chunk_size=800, client=mock_client,
+        )
+
+    assert mock_client.bulk.call_count == 2
+    mock_sleep.assert_called_once()
+    assert len(responses) == 2
+    assert responses[0]["index"]["status"] == 201
+    assert responses[1]["index"]["status"] == 201
+
+
+def test_index_document_gives_up_after_max_attempts_without_raising(mock_client):
+    """
+    Input:  every client.bulk() call reports the same item permanently failing
+            (status 429 on all 3 attempts)
+    Output: index_document returns normally (does not raise) after 3 total bulk
+            attempts; the returned item still reflects the failed status so the
+            caller/log can see it was not written
+    Details:
+        One page's unrecoverable write failure must not abort the crawl of every
+        other page — matches _nutch_crawl's per-URL loop having no try/except
+        around index_document.
+    """
+    mock_client.mget.return_value = {"docs": [{"_id": "a", "found": False}]}
+    mock_client.bulk.return_value = {
+        "errors": True,
+        "items": [{"index": {"_id": "a", "status": 429, "error": "rejected execution — queue full"}}],
+    }
+
+    with patch("time.sleep"):
+        words = ["one"] * 800
+        text = " ".join(words)
+        responses = index_document(
+            url="http://kiwix/wiki/Article", port=8082, title="Article",
+            crawled_at="2026-08-26T00:00:00", service_nickname="kiwix",
+            content_type="text/html", text=text, chunk_size=800, client=mock_client,
+        )
+
+    assert mock_client.bulk.call_count == 3
+    assert len(responses) == 1
+    assert responses[0]["index"]["status"] == 429

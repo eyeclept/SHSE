@@ -116,12 +116,12 @@ def test_fetch_page_text_passes_tls_verify_true():
 def test_nutch_crawl_propagates_tls_verify_to_discovery(app):
     """
     Input: CrawlerTarget with tls_verify=False processed by _nutch_crawl
-    Output: _discover_urls is called with tls_verify=False
+    Output: iter_discovered_pages is called with tls_verify=False
     Details:
         Verifies that the per-target tls_verify flag flows from the
         CrawlerTarget model through the crawl pipeline to the page fetch.
-        Discovery now fetches each page once and returns its text, so the
-        single fetch (and its tls_verify) lives in _discover_urls.
+        Discovery fetches each page once and yields its text, so the
+        single fetch (and its tls_verify) lives in iter_discovered_pages.
     """
     from flask_app.models.crawler_target import CrawlerTarget
     from celery_worker.tasks.crawl import _nutch_crawl
@@ -136,17 +136,19 @@ def test_nutch_crawl_propagates_tls_verify_to_discovery(app):
         tls_verify=False,
     )
 
-    fake_pages = ([("https://internal.lab/page", "Page Title", "page text")], [])
+    def fake_pages(*_args, **_kwargs):
+        yield ("https://internal.lab/page", "Page Title", "page text")
+        return []
 
-    with patch("celery_worker.tasks.crawl._discover_urls",
-               return_value=fake_pages) as discover_mock, \
+    with patch("celery_worker.tasks.crawl.iter_discovered_pages",
+               side_effect=fake_pages) as discover_mock, \
          patch("celery_worker.tasks.crawl.index_document"), \
          patch("celery_worker.tasks.crawl.delete_stale"):
         _nutch_crawl(target)
 
     discover_mock.assert_called_once()
     call = discover_mock.call_args
-    # tls_verify may be positional or keyword — check all args
+    # tls_verify may be positional or keyword. Check all args.
     all_args = list(call.args) + list(call.kwargs.values())
     assert False in all_args, f"tls_verify=False not found in call args: {call}"
 

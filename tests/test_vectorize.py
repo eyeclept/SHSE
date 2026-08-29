@@ -4,8 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Unit tests for celery_worker/tasks/vectorize.py — the embedding backfill.
-    All tests use a mock OpenSearch client and a patched embedder; no live
+    Unit tests for celery_worker/tasks/vectorize.py, the embedding backfill.
+    All tests use a mock OpenSearch client and a patched embedder. No live
     OpenSearch or LLM API required.
 """
 # Imports
@@ -189,8 +189,8 @@ def _sqlite_vectorize_app():
     """
     from flask import Flask
     from flask_app import db
-    from flask_app.models.crawler_target import CrawlerTarget  # noqa: F401 — FK target
-    from flask_app.models.crawl_job import CrawlJob  # noqa: F401 — registers the table
+    from flask_app.models.crawler_target import CrawlerTarget  # noqa: F401  FK target
+    from flask_app.models.crawl_job import CrawlJob  # noqa: F401  registers the table
 
     app = Flask("test_vectorize_wrapper")
     app.config.update(SQLALCHEMY_DATABASE_URI="sqlite:///:memory:",
@@ -206,7 +206,7 @@ def test_vectorize_pending_creates_no_job_row_when_nothing_pending(monkeypatch):
     Input:  vectorize_pending runs with an impl that finds nothing pending (0, 0)
     Output: returns 0 and creates NO CrawlJob row
     Details:
-        BF-pending — an empty no-op vectorize run must not litter the jobs list
+        BF-pending. An empty no-op vectorize run must not litter the jobs list
         with a "No documents pending" row. The task is dispatched after every
         crawl, so most runs are no-ops.
     """

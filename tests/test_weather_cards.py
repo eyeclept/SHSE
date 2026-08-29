@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for task 17c — weather answer card detection and adapter logic.
+    Tests for task 17c: weather answer card detection and adapter logic.
     All external HTTP calls are mocked with unittest.mock. No real network
     requests are made. InfluxDB tests mock the InfluxDBClient.
 """
@@ -231,7 +231,7 @@ def test_nws_non_200_points_raises():
 # ── get_weather ────────────────────────────────────────────────────────────────
 
 def test_get_weather_falls_through_on_failure():
-    """HA configured but fails → Open-Meteo succeeds."""
+    """HA configured but fails. Open-Meteo succeeds."""
     env = {
         "HA_URL": "http://ha", "HA_TOKEN": "tok", "HA_WEATHER_ENTITY": "weather.home",
         "LAT": "51.5", "LON": "-0.1",

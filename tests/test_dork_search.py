@@ -5,8 +5,8 @@ Email: eyeclept@pm.me
 
 Description:
     Tests for bm25_body_with_dorks() in flask_app/services/search.py.
-    Verifies that dork operators produce correct OpenSearch DSL.
-    No live services required — inspects the returned body dict.
+    Confirms that dork operators produce correct OpenSearch DSL.
+    No live services required. Inspects the returned body dict.
 """
 import pytest
 from flask_app.services.search import bm25_body, bm25_body_with_dorks
@@ -105,7 +105,7 @@ def test_exclude_term_in_must_not():
 def test_combined_operators_correct_bool_dsl():
     """
     Input:  'site:kiwix "cell biology" -virus'
-    Output: site in filters, phrase in must, virus in must_not — all correct simultaneously
+    Output: site in filters, phrase in must, virus in must_not. All correct at once
     """
     body = bm25_body_with_dorks('site:kiwix "cell biology" -virus')
     filters = _filter_clauses(body)

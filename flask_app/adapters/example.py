@@ -15,7 +15,7 @@ Usage in crawler config YAML:
     - type: api-push
       nickname: my-service
       url: http://my-service.lab.internal
-      adapter: example          # → flask_app/adapters/example.py
+      adapter: example          # flask_app/adapters/example.py
 """
 # Imports
 
@@ -29,7 +29,7 @@ def fetch(target):
     Details:
         Replace this implementation with real API calls to your service.
         Return an empty list to index nothing (e.g. if the API is unreachable).
-        Raise exceptions only for unrecoverable errors — the Celery task
+        Raise exceptions only for unrecoverable errors. The Celery task
         will catch them and set the CrawlJob status to 'failure'.
     """
     # Example: fetch from a hypothetical /api/content endpoint

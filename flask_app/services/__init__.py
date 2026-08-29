@@ -4,7 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Services package. Contains clients for OpenSearch, LLM API, and Nutch.
+    Services package. Holds OpenSearch, LLM, Nutch, search, cache, cards,
+    mail, tokens, and related clients used by the Flask app.
 """
 # Imports
 

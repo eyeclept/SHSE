@@ -4,7 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Auth blueprint. Handles login, logout, registration, and first-run setup.
+    Auth blueprint. Handles login, logout, registration, first-run setup,
+    SSO, password reset, 2FA, and user API tokens.
     Local password auth is on by default. SSO (OIDC) is optional via SSO_ENABLED.
 """
 # Imports
@@ -61,9 +62,9 @@ def _any_admin_exists() -> bool:
     Input:  None
     Output: True if the users table has at least one row with role='admin'
     Details:
-        Same caching rationale as _any_user_exists(). This one gates setup() —
-        the unauthenticated first-run admin-creation flow — so staleness here
-        would let a second admin be created through /setup; invalidated on
+        Same caching rationale as _any_user_exists(). This one gates setup(),
+        the unauthenticated first-run admin-creation flow. Stale False here
+        would let a second admin be created through /setup. Invalidated on
         every user creation for that reason, not just relied on for TTL expiry.
     """
     from flask_app.services.cache import cached_json
@@ -82,7 +83,7 @@ def _invalidate_user_existence_cache():
         Deletes both cache keys so the next login()/register()/setup() request
         re-reads the users table directly. Call immediately after committing a
         newly created user. Any Redis failure is logged at WARNING and
-        swallowed — a missed invalidation just means the old TTL runs out
+        swallowed. A missed invalidation just means the old TTL runs out
         naturally instead of the request crashing.
     """
     from flask_app.services.cache import get_redis
@@ -101,8 +102,8 @@ def login():
     Details:
         Validates credentials against MariaDB bcrypt hash.
         Creates Flask-Login session on success.
-        On a fresh install (empty user table) there is no admin to log in as —
-        no default admin is seeded — so funnel to the first-run /setup flow.
+        On a fresh install (empty user table) there is no admin to log in as.
+        No default admin is seeded, so funnel to the first-run /setup flow.
     """
     if not _any_user_exists():
         return redirect(url_for("auth.setup"))
@@ -301,7 +302,7 @@ def sso_callback():
 @auth_bp.route("/forgot-password", methods=["GET", "POST"])
 def forgot_password():
     """
-    Input: email or username (form POST)
+    Input: username (form POST)
     Output: always renders the same response to prevent user enumeration
     Details:
         Creates a one-time reset token (1-hour TTL) and sends a recovery email
@@ -539,9 +540,10 @@ def totp_setup():
 def totp_disable():
     """
     Input: current_password (form POST)
-    Output: redirect to settings on success, 400 on wrong password
+    Output: redirect to settings (success or wrong password both redirect)
     Details:
         Requires password confirmation before clearing TOTP state.
+        Wrong password flashes an error and does not change TOTP state.
     """
 
     current_password = request.form.get("current_password", "")
@@ -698,7 +700,7 @@ def toggle_theme():
 @login_required
 def generate_token():
     """
-    Input: form field 'name' — human-readable label for the new token
+    Input: form field 'name' - human-readable label for the new token
     Output: redirect to settings page; flashes raw token value once
     Details:
         Creates a new ApiToken owned by the current user.
@@ -734,7 +736,7 @@ def generate_token():
 @login_required
 def revoke_token(token_id):
     """
-    Input: token_id — URL path integer
+    Input: token_id - URL path integer
     Output: redirect to settings page; flashes success or error
     Details:
         Users may only revoke their own tokens.  A user_id ownership check

@@ -4,8 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Celery application instance. Redis is the broker.
-    Beat handles scheduled crawls defined in the YAML crawler config.
+    Celery application instance. Redis is the broker and result backend.
+    Beat loads crawl schedules from CrawlerTarget.schedule_yaml in MariaDB.
 """
 # Imports
 import logging
@@ -46,15 +46,14 @@ celery = Celery(
     ],
 )
 
-# Use redbeat for persistent Beat scheduling so run-history survives restarts.
-# Beat will fire any overdue tasks on startup rather than skipping them.
+# RedBeat stores Beat schedules in Redis so they survive process restarts.
+# Beat runs overdue tasks on startup. It does not skip them.
 celery.conf.update(
     beat_scheduler="redbeat.RedBeatScheduler",
     redbeat_redis_url=_REDIS_URL,
-    # The redbeat lock TTL MUST exceed beat's max loop interval. Beat refreshes
-    # the lock once per tick (up to beat_max_loop_interval apart); if the TTL is
-    # shorter, the lock expires while beat sleeps between ticks and the next tick
-    # dies with "Cannot extend a lock that's no longer owned" — a hard crash-loop.
+    # The redbeat lock TTL must be longer than beat_max_loop_interval.
+    # Beat refreshes the lock once per tick. If the TTL is shorter, the lock
+    # expires while Beat sleeps. The next tick then crashes with a lock error.
     # 900s lock vs a 300s loop leaves a 600s refresh margin.
     beat_max_loop_interval=300,       # seconds between scheduler ticks
     redbeat_lock_timeout=900,         # seconds; must be > beat_max_loop_interval
@@ -71,10 +70,10 @@ def load_beat_schedule(_db_session=None):
                       a Flask app context is created and db.session is used
     Output: None
     Details:
-        Reads all CrawlerTarget rows from MariaDB, calls to_beat_entry() on each,
-        and populates celery.conf.beat_schedule. Targets with no schedule_yaml
-        are skipped. Failures are swallowed so Beat starts cleanly even when
-        the DB is temporarily unreachable.
+        Reads all CrawlerTarget rows from MariaDB. Calls to_beat_entry() on each.
+        Writes the result to celery.conf.beat_schedule. Skips targets with no
+        schedule_yaml. Logs failures and starts Beat with an empty schedule
+        when the database is unreachable.
     """
     import yaml as _yaml
     from flask_app.config_parser import to_beat_entry
@@ -126,8 +125,8 @@ def setup_beat_schedule(sender, **kwargs):
     Input: Celery on_after_finalize signal
     Output: None
     Details:
-        Signal hook that triggers beat schedule population after all tasks
-        are registered. Only has effect when Beat is running.
+        Signal hook. Loads the Beat schedule after Celery registers all tasks.
+        Has effect only when Beat is running.
     """
     load_beat_schedule()
 

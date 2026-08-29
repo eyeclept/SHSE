@@ -4,8 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Celery worker package. Handles all async heavy work:
-    crawling, indexing, and deferred vectorization.
+    Celery worker package. Holds async crawl, index, and vectorize work.
 """
 # Imports
 

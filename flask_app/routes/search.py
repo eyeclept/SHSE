@@ -30,8 +30,8 @@ _HL_CLOSE = "</strong>"
 
 def _safe_highlight_frag(frag):
     """
-    Input: frag — str highlight fragment from OpenSearch (may contain _HL_OPEN/_HL_CLOSE tags)
-    Output: Markup — HTML-safe fragment with server-injected highlight tags preserved
+    Input: frag - str highlight fragment from OpenSearch (may contain _HL_OPEN/_HL_CLOSE tags)
+    Output: Markup - HTML-safe fragment with server-injected highlight tags preserved
     Details:
         Escapes all user-controlled text while keeping the server-set highlight
         tags intact so the template can render them with | safe. Split on the
@@ -52,8 +52,7 @@ def _get_stats():
     Output: dict with docs, services (count), service_names (list), last_crawl
     Details:
         Queries OpenSearch for index stats. Falls back to zeros on error.
-        Cached in Redis with a short TTL (the home page reruns this multi-query
-        OpenSearch sweep on every visit); bypassed under TESTING.
+        Redis caches the result with a short TTL. Tests skip the cache.
     """
     from flask_app.services.cache import cached_json, STATS_TTL
 
@@ -109,13 +108,13 @@ def home():
 @search_bp.route("/search", methods=["GET"])
 def results():
     """
-    Input: q (query string), tab, page
+    Input: q, tab, page, raw, filter_service, sort
     Output: rendered results.html
     Details:
-        Runs BM25 multi_match search with typo tolerance and highlighting.
-        When the LLM API is available and AI summary is enabled, also runs
-        vector search and generates an AI summary card.
-        Saves query to search_history when a logged-in user searches.
+        Runs BM25 search with typo tolerance and highlighting.
+        Builds an inline answer card when the query is non-empty.
+        Semantic vector search and AI summary load later via HTMX.
+        Saves the query to search_history when a logged-in user searches.
     """
     q = request.args.get("q", "").strip()
     tab = request.args.get("tab", "all")
@@ -258,16 +257,14 @@ def _save_history(query):
 
 def _history_rows(q_filter):
     """
-    Input:  q_filter — case-insensitive substring filter; "" for no filter
+    Input:  q_filter - case-insensitive substring filter; empty string for no filter
     Output: list of {"q", "when", "results"} dicts for the current user,
             newest first, capped at 200 rows
     Details:
-        The substring filter is pushed into the SQL WHERE clause (via ilike,
-        with %/_/\\ escaped so literal occurrences in a past query aren't
-        treated as LIKE wildcards) before the LIMIT 200, instead of fetching
-        the newest 200 rows unfiltered and discarding non-matches in Python —
-        avoids hydrating/discarding rows on every filter keystroke and avoids
-        silently missing older matches past the 200-row cutoff.
+        The substring filter is pushed into the SQL WHERE clause via ilike.
+        The filter escapes %, _, and backslash so they are literal characters.
+        LIMIT 200 applies after the filter. This avoids dropping older matches
+        that sit past an unfiltered 200-row cutoff.
     """
     from flask_app import db
     from flask_app.models.search_history import SearchHistory
@@ -320,8 +317,8 @@ def history_clear():
 @search_bp.route("/history/_filter")
 def history_filter():
     """
-    Input: q (filter string) — HTMX request
-    Output: rendered history list partial
+    Input: q (filter string) from an HTMX request
+    Output: rendered history.html, or empty string if the user is not logged in
     """
     if not current_user.is_authenticated:
         return ""
@@ -333,10 +330,11 @@ def history_filter():
 @search_bp.route("/settings", methods=["GET", "POST"])
 def settings():
     """
-    Input: theme (radio) form POST
+    Input: theme and ai_summary_enabled (form POST)
     Output: rendered settings page
     Details:
-        Allows users to set theme preference, stored in the Flask session.
+        Saves theme and AI-summary preference in the Flask session.
+        Also shows TOTP status, WebAuthn keys, and the global AI-summary gate.
     """
     from flask import flash
 

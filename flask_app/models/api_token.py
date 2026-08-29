@@ -4,9 +4,9 @@ Date:   2026
 Email:  eyeclept@pm.me
 
 Description:
-    ApiToken model.  Stores HMAC-hashed API tokens for Bearer authentication.
-    Raw tokens are generated with a "shse_" prefix and never stored; only the
-    HMAC-SHA256 hash is persisted.  Tokens can be revoked or given an expiry.
+    ApiToken model. Stores HMAC-hashed API tokens for Bearer authentication.
+    Raw tokens are generated with a "shse_" prefix and never stored.
+    Only the HMAC-SHA256 hash is persisted. Tokens can be revoked or given an expiry.
 """
 # Imports
 import logging
@@ -61,13 +61,13 @@ class ApiToken(db.Model):
     @classmethod
     def generate(cls, name: str, user) -> tuple:
         """
-        Input:  name — human-readable label for the token
-                user — User ORM instance that owns the token
+        Input:  name: human-readable label for the token
+                user: User ORM instance that owns the token
         Output: (ApiToken instance, raw_token string)
         Details:
             Generates a cryptographically random raw token with "shse_" prefix.
-            Stores only the HMAC-SHA256 hash; the raw token is returned once
-            and must be shown to the user immediately — it cannot be recovered.
+            Stores only the HMAC-SHA256 hash. The raw token is returned once
+            and must be shown to the user immediately. It cannot be recovered.
         """
         from flask_app.services.token_backend import get_backend
 
@@ -80,7 +80,7 @@ class ApiToken(db.Model):
     @classmethod
     def verify(cls, raw_token: str):
         """
-        Input:  raw_token — plaintext Bearer token from the Authorization header
+        Input:  raw_token: plaintext Bearer token from the Authorization header
         Output: ApiToken instance if valid and active; None otherwise
         Details:
             Computes the HMAC of raw_token and looks up by token_hash.

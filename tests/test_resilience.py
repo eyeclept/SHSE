@@ -4,9 +4,9 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Smoke tests for Epic 26 — Graceful Startup and Service Resilience.
-    Verifies that Flask keeps serving when OpenSearch or Redis is unreachable.
-    All tests run without a live stack; external calls are mocked.
+    Smoke tests for Epic 26: Graceful Startup and Service Resilience.
+    Flask keeps serving when OpenSearch or Redis is unreachable.
+    All tests run without a live stack. External calls are mocked.
     Auto-skip markers are applied so CI does not fail when services are down.
 """
 # Imports

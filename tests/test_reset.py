@@ -53,7 +53,7 @@ def test_reset_admin_password_valid(sqlite_app):
     Output: None
     Details:
         Creates an admin user, resets the password via _reset_admin_password_impl,
-        and verifies the new bcrypt hash validates correctly.
+        and checks that the new bcrypt hash validates correctly.
     """
     from flask_app.models.user import User
     from cli import _reset_admin_password_impl
@@ -76,7 +76,7 @@ def test_reset_admin_password_wrong_role(sqlite_app):
     Input: sqlite_app fixture
     Output: None
     Details:
-        Creates a regular user and verifies _reset_admin_password_impl
+        Creates a regular user and checks that _reset_admin_password_impl
         raises SystemExit with a non-zero code.
     """
     from flask_app.models.user import User
@@ -98,7 +98,7 @@ def test_reset_admin_password_nonexistent(sqlite_app):
     Input: sqlite_app fixture
     Output: None
     Details:
-        Verifies _reset_admin_password_impl raises SystemExit for a
+        _reset_admin_password_impl raises SystemExit for a
         username that does not exist in the DB.
     """
     from cli import _reset_admin_password_impl

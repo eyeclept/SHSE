@@ -116,7 +116,7 @@ _ENERGY = {
 
 _FAMILIES = [_LENGTH, _MASS, _VOLUME, _SPEED, _DATA, _TIME, _AREA, _PRESSURE, _ENERGY]
 
-# Temperature aliases (handled separately — non-linear)
+# Temperature aliases (handled separately - non-linear)
 _TEMP_ALIASES = {
     "c": "C", "celsius": "C", "degrees celsius": "C", "°c": "C",
     "f": "F", "fahrenheit": "F", "degrees fahrenheit": "F", "°f": "F",
@@ -141,8 +141,8 @@ def _find_factor(unit: str):
     Input: unit string (normalised to lower)
     Output: (factor, family_dict) tuple or (None, None)
     Details:
-        Searches all linear families for the unit key. Temperature handled
-        separately; this function never matches temperature units.
+        Searches all linear families for the unit key. Temperature is
+        handled separately. This function never matches temperature units.
     """
     for fam in _FAMILIES:
         if unit in fam:
@@ -151,13 +151,13 @@ def _find_factor(unit: str):
 
 
 def _normalise_unit(unit: str) -> str:
-    """Strip extra whitespace, lower-case for lookup."""
+    """Strip extra whitespace and lowercase for lookup."""
     return " ".join(unit.strip().lower().split())
 
 
 def detect_unit_query(q: str) -> Optional[dict]:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: dict {value, from_unit, to_unit} or None
     Details:
         Matches patterns like "5 km to miles" or "convert 100 F to C".
@@ -197,7 +197,6 @@ def detect_unit_query(q: str) -> Optional[dict]:
         return None
 
     return {"value": value, "from_unit": from_raw, "to_unit": to_raw}
-
 
 def convert_units(value: float, from_unit: str, to_unit: str) -> Optional[dict]:
     """
@@ -250,9 +249,9 @@ def convert_units(value: float, from_unit: str, to_unit: str) -> Optional[dict]:
         "source": "Built-in converter",
     }
 
-
 def _convert_temperature(value: float, from_unit: str, to_unit: str) -> float:
     """
+
     Input: value, from_unit ('C'|'F'|'K'), to_unit ('C'|'F'|'K')
     Output: converted value as float
     Details:
@@ -282,7 +281,7 @@ def _convert_temperature(value: float, from_unit: str, to_unit: str) -> float:
 
 def build_unit_converter_card(q: str) -> tuple:
     """
-    Input: q — raw search query string
+    Input: q - raw search query string
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
         Entry point for the inline dispatcher. Detects, converts, and returns
