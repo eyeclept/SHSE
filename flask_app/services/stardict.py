@@ -443,18 +443,16 @@ def get_oed_reader() -> OedReader:
     return _oed_reader
 
 
-def build_definition_card(q: str) -> tuple:
+def render_definition_card(args: dict) -> tuple:
     """
-    Input: q - raw search query
+    Input: args - {"word": str}
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
-        Detects definition queries, looks up OED, parses markup into
-        structured sections, and returns a card dict for the template.
+        Looks up the OED, parses markup into structured sections, and
+        returns a card dict for the template. A missing entry suppresses
+        the card.
     """
-    word = detect_definition_query(q)
-    if not word:
-        return None, None
-
+    word = args["word"]
     try:
         oed = get_oed_reader()
         raw = oed.lookup_raw(word)
@@ -483,6 +481,20 @@ def build_definition_card(q: str) -> tuple:
         "source": "Oxford English Dictionary",
     }
     return answer_card, ai_context
+
+
+def build_definition_card(q: str) -> tuple:
+    """
+    Input: q - raw search query
+    Output: (answer_card dict, ai_context str) or (None, None)
+    Details:
+        Legacy regex entry point: detect_definition_query() then
+        render_definition_card().
+    """
+    word = detect_definition_query(q)
+    if not word:
+        return None, None
+    return render_definition_card({"word": word})
 
 
 if __name__ == "__main__":

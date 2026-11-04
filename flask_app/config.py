@@ -93,12 +93,10 @@ class Config:
     QUERY_REWRITE_ENABLED = _c("llm", "query_rewrite", "false").lower() in ("true", "1")
     CPU_EMBED_FALLBACK    = _c("llm", "cpu_fallback",  "false").lower() in ("true", "1")
 
-    # ── Needle (Epic 38 answer-card gate/tool-call pipeline) ────────────────
-    # Dedicated container, not this app's own venv or process.
-    # jax, flax, and optax are heavy. This app's serving VMs are memory-constrained.
-    # See Assist/needle_gate_handover.md SS7 and ~/Documents/Code/Docker/Needle/.
-    NEEDLE_API_BASE = _c("needle", "api_base", "http://localhost:8791")
-    NEEDLE_ENABLED  = _c("needle", "enabled", "false").lower() in ("true", "1")
+    # Laya on Ollama through GpuBroker-Proxy (:11434). The dedicated
+    # Laya container is down. See flask_app/services/laya_client.py.
+    LAYA_API_BASE = _c("laya", "api_base", "http://localhost:11434")
+    LAYA_ENABLED  = _c("laya", "enabled", "false").lower() in ("true", "1")
 
     # ── StarDict ───────────────────────────────────────────────────────────
     STARDICT_DICT_PATH = _c("stardict", "dict_path", "/app/dicts")

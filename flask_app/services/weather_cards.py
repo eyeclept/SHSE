@@ -274,17 +274,14 @@ def _format_weather(result: dict) -> str:
     return " · ".join(parts) if parts else "Weather data unavailable"
 
 
-def build_weather_card(q: str) -> tuple:
+def render_weather_card(args: dict) -> tuple:
     """
-    Input: q - raw search query string
+    Input: args - {} (the card shows local weather only)
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
-        Entry point for the inline dispatcher. Detects, fetches, and returns
-        a structured answer_card and ai_context string.
+        Fetches current conditions from the first configured source and
+        formats the card. No configured or working source suppresses it.
     """
-    if not detect_weather_query(q):
-        return None, None
-
     result = get_weather()
     if result is None:
         return None, None
@@ -298,6 +295,19 @@ def build_weather_card(q: str) -> tuple:
     }
     ai_context = f"Weather: {body}"
     return answer_card, ai_context
+
+
+def build_weather_card(q: str) -> tuple:
+    """
+    Input: q - raw search query string
+    Output: (answer_card dict, ai_context str) or (None, None)
+    Details:
+        Legacy regex entry point: detect_weather_query() then
+        render_weather_card().
+    """
+    if not detect_weather_query(q):
+        return None, None
+    return render_weather_card({})
 
 
 if __name__ == "__main__":

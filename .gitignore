@@ -76,3 +76,9 @@ docker-compose.kiwix.yml
 
 # --- sync_to_public.py state (never commit this) ---
 .sync_state.json
+
+# --- TLS material ---
+nginx/certs/*.pem
+cert.pem
+key.pem
+message.txt

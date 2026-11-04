@@ -32,7 +32,7 @@ Core loop:
 - Boot guards for weak `SECRET_KEY` and passwordless non-loopback Redis
 - Host admin CLI (`cli.py`) and remote API CLI (`shse_cli`)
 - Optional MCP `search_lab` on compose profile `mcp`
-- Needle HTTP client and `[needle]` config
+- Laya client and `[laya]` config. Laya is the Ollama model `laya` through GpuBroker-Proxy on port 11434
 - Two-VM compose files and systemd unit files
 - Large pytest suite under `tests/`
 
@@ -40,7 +40,7 @@ A 2026-05-16 security review listed 20 open findings. Epic 20b implemented the h
 
 `requirements.txt` now has Flask 3.1.3+, authlib 1.6.11+, PyMySQL 1.1.1+, Werkzeug 3.1.6+, requests 2.33.0+.
 
-Epic 38 shipped the Needle gate container client (commit `c1ad311`, steps 1B-3). Answer cards still detect with regex. `inline.py` does not call `needle_client.classify()`.
+Answer cards use deterministic extractors (`card_extractors.py`). Laya orders cards when two extractors match. The Needle client, its config, and its container are gone. On a query set written without access to the extractor code, the first extractor draft routed 141/157 queries correctly with 0 false positives on 67 negatives. After phrasing fixes it routes 154/157. The old regex detectors scored 92/157 with 13 false positives.
 
 Efficiency work in epics 36.4 through 36.11 landed. That includes MCP off-loop OpenSearch, calculator dispatch, a shared Flask singleton, crawl_jobs indexes, batched embeddings, and concurrent BM25 plus semantic search.
 
@@ -71,7 +71,7 @@ Open items in `Assist/TODO.md` and `Assist/TODO_Sec38.md`. None of these is comp
 
 - **32.** HashiCorp Vault for secrets. All steps unchecked. `.env` is still the secret source.
 - **37.** Functional-set security audit (`Assist/TODO_Sec37.md`). All 11 sets unchecked.
-- **38 steps 4-10.** Swap all six cards to Needle. Tests and graphify after that.
+- **38.** Closed. Needle replaced by deterministic extractors plus Laya tie-break.
 - **39.** Not written yet.
 
 `feature_list.json` still claims `reset_sh` passes. There is no `reset.sh` in the tree. Wipe is `docker compose down` plus delete `./data/*`.

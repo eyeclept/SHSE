@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 # services/cache.py get_redis() lazy-singleton-with-lock pattern. The key never
 # rotates at runtime today (rotation is VaultTransitBackend job, not implemented
 # yet). Once read it is valid for the life of the process. No TTL needed.
+_local_hmac_key = None
+_local_hmac_key_lock = threading.Lock()
 
 
 # Functions

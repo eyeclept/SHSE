@@ -279,19 +279,15 @@ def _convert_temperature(value: float, from_unit: str, to_unit: str) -> float:
         return celsius + 273.15
 
 
-def build_unit_converter_card(q: str) -> tuple:
+def render_unit_converter_card(args: dict) -> tuple:
     """
-    Input: q - raw search query string
+    Input: args - {"value": float, "from_unit": str, "to_unit": str}
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
-        Entry point for the inline dispatcher. Detects, converts, and returns
-        a structured answer_card and ai_context string.
+        Converts and formats the card. Returns (None, None) for unknown
+        units or a family mismatch.
     """
-    query = detect_unit_query(q)
-    if not query:
-        return None, None
-
-    result = convert_units(query["value"], query["from_unit"], query["to_unit"])
+    result = convert_units(args["value"], args["from_unit"], args["to_unit"])
     if result is None:
         return None, None
 
@@ -304,6 +300,20 @@ def build_unit_converter_card(q: str) -> tuple:
     }
     ai_context = f"Unit conversion: {body}"
     return answer_card, ai_context
+
+
+def build_unit_converter_card(q: str) -> tuple:
+    """
+    Input: q - raw search query string
+    Output: (answer_card dict, ai_context str) or (None, None)
+    Details:
+        Legacy regex entry point: detect_unit_query() then
+        render_unit_converter_card().
+    """
+    query = detect_unit_query(q)
+    if not query:
+        return None, None
+    return render_unit_converter_card(query)
 
 
 if __name__ == "__main__":

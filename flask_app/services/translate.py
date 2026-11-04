@@ -136,20 +136,15 @@ def translate_text(text: str, target_lang: str, session=None) -> Optional[str]:
         return None
 
 
-def build_translate_card(q: str) -> tuple:
+def render_translate_card(args: dict) -> tuple:
     """
-    Input: q - raw search query string
+    Input: args - {"text": str, "target_lang": str}
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
-        Entry point for the inline dispatcher. Detects, translates, and returns
-        a structured answer_card and ai_context string.
+        Translates through the LLM API and formats the card.
         answer_card keys: type, word, body, target_lang, source.
     """
-    query = detect_translate_query(q)
-    if not query:
-        return None, None
-
-    translation = translate_text(query["text"], query["target_lang"])
+    translation = translate_text(args["text"], args["target_lang"])
     if not translation:
         return None, None
 
@@ -157,13 +152,27 @@ def build_translate_card(q: str) -> tuple:
     model = Config.LLM_TRANSLATE_MODEL
     answer_card = {
         "type":        "translation",
-        "word":        query["text"],
+        "word":        args["text"],
         "body":        translation,
-        "target_lang": query["target_lang"],
+        "target_lang": args["target_lang"],
         "source":      f"Translated offline by {model}",
     }
-    ai_context = f"Translation of '{query['text']}' in {query['target_lang']}: {translation}"
+    ai_context = f"Translation of '{args['text']}' in {args['target_lang']}: {translation}"
     return answer_card, ai_context
+
+
+def build_translate_card(q: str) -> tuple:
+    """
+    Input: q - raw search query string
+    Output: (answer_card dict, ai_context str) or (None, None)
+    Details:
+        Legacy regex entry point: detect_translate_query() then
+        render_translate_card().
+    """
+    query = detect_translate_query(q)
+    if not query:
+        return None, None
+    return render_translate_card(query)
 
 
 if __name__ == "__main__":

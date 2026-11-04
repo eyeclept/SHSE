@@ -78,7 +78,7 @@ Two-VM Compose mounts `config.ini` into Flask and Celery. Point every `[mariadb]
 
 `[llm] api_base` is an OpenAI-compatible root such as `http://HOST:11434/v1`. Leave it blank to disable LLM features.
 
-`[needle] enabled` defaults to `false`. Leave it false until a Needle container runs.
+`[laya] enabled` defaults to `false`. Cards work without Laya. Laya only orders cards when two extractors match.
 
 `[ratelimit] login` default is `10 per minute`. Raise it only on a private test host.
 
@@ -291,13 +291,16 @@ Kiwix serves `wikipedia_en_100_nopic_2026-04.zim` at `http://localhost:8082`. Ad
 
 A separate `docker-compose.kiwix.yml` exists for a dedicated Kiwix VM.
 
-### Needle
+### Laya
 
-Needle is a separate container, not this repo. The app talks to it with `flask_app/services/needle_client.py`.
+Laya is the `laya` model in Ollama. The app reaches it through GpuBroker-Proxy on port 11434.
 
-Set `[needle] api_base` and `enabled = true` only after that container answers `GET /health`. Card dispatch still uses regex until the remaining Epic 38 swaps land.
+1. Pull `laya:latest` into Ollama on the GPU host.
+2. From the App VM, run `curl http://GPU_HOST:11434/health`. The body must include `"status": "ok"`.
+3. Set `[laya] api_base` to `http://GPU_HOST:11434` and set `enabled = true`.
 
-Prefix a query with `card:` to skip the Needle gate when the client is wired.
+The client sends `POST /v1/systemone` with `"model": "laya"`. GpuBroker-Proxy admits that request. Cards still work if Laya is down. The dispatcher then uses the default card order.
+
 
 ## 8. Two-VM stack
 

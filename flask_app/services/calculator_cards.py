@@ -233,18 +233,15 @@ def evaluate_expression(expr: str) -> Optional[dict]:
     return {"expression": expr, "result": result_str, "source": "Python"}
 
 
-def build_calculator_card(q: str) -> tuple:
+def render_calculator_card(args: dict) -> tuple:
     """
-    Input: q - raw search query string
+    Input: args - {"expression": str}
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
-        Entry point for the inline dispatcher. Detects, evaluates, and returns
-        a structured answer_card and ai_context string.
+        Evaluates the expression safely and formats the card. Returns
+        (None, None) when the expression does not evaluate.
     """
-    expr = detect_calc_query(q)
-    if expr is None:
-        return None, None
-
+    expr = args["expression"]
     result = evaluate_expression(expr)
     if result is None:
         return None, None
@@ -258,6 +255,20 @@ def build_calculator_card(q: str) -> tuple:
     }
     ai_context = f"Calculator: {body}"
     return answer_card, ai_context
+
+
+def build_calculator_card(q: str) -> tuple:
+    """
+    Input: q - raw search query string
+    Output: (answer_card dict, ai_context str) or (None, None)
+    Details:
+        Legacy regex entry point: detect_calc_query() then
+        render_calculator_card().
+    """
+    expr = detect_calc_query(q)
+    if expr is None:
+        return None, None
+    return render_calculator_card({"expression": expr})
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ A matching card can appear above BM25 results. Card text is also sent to the AI 
 | Unit converter | `25 km to miles` | Built-in factor table |
 | Translation | `translate dog to French` | LLM translate model |
 
-Detection is still regex per card. A Needle HTTP client exists. The dispatcher does not call it yet.
+Each card has a deterministic extractor in `flask_app/services/card_extractors.py`. A card shows only when its extractor reads every part of the query. When two extractors match, the Laya service orders them. Without Laya, the dispatcher uses a fixed order.
 
 ## Crawling
 
@@ -124,7 +124,7 @@ graph TD
 | Nginx | TLS and `/admin` auth_request | Recommended |
 | LLM API | Embeddings, summaries, rewrite, translate | No |
 | MCP server | `search_lab` tool on port 8765 | No |
-| Needle container | Future answer-card gate | No |
+| Laya service | Orders answer cards when two match | No |
 
 An Apache Nutch container still starts in Compose and is health-checked. Crawl code does not call it.
 

@@ -241,18 +241,14 @@ def resolve_date_query(query: dict) -> dict:
     return {"label": "Date", "body": "Unknown date query.", "source": "Python datetime"}
 
 
-def build_datetime_card(q: str) -> tuple:
+def render_datetime_card(query: dict) -> tuple:
     """
-    Input: q - raw search query string
+    Input: query - dict shaped like detect_date_query() output
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
-        Entry point for the inline dispatcher. Detects, resolves, and returns
-        a structured answer_card and ai_context string.
+        Resolves the intent and formats the card. A resolver failure is
+        logged and suppresses the card.
     """
-    query = detect_date_query(q)
-    if not query:
-        return None, None
-
     try:
         result = resolve_date_query(query)
     except Exception:
@@ -267,6 +263,20 @@ def build_datetime_card(q: str) -> tuple:
     }
     ai_context = f"{result['label']}: {result['body']}"
     return answer_card, ai_context
+
+
+def build_datetime_card(q: str) -> tuple:
+    """
+    Input: q - raw search query string
+    Output: (answer_card dict, ai_context str) or (None, None)
+    Details:
+        Legacy regex entry point: detect_date_query() then
+        render_datetime_card().
+    """
+    query = detect_date_query(q)
+    if not query:
+        return None, None
+    return render_datetime_card(query)
 
 
 if __name__ == "__main__":
