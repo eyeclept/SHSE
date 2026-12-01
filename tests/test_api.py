@@ -247,21 +247,6 @@ def test_stats_returns_counts(client):
     assert data["last_crawl"] == "2026-04-25T10:00:00"
 
 
-def test_stats_opensearch_unreachable_returns_zeros(client):
-    """
-    Input: GET /api/stats with OpenSearch unavailable
-    Output: 200 JSON with zeros, no 500 error
-    """
-    with patch("flask_app.routes.api.get_client", side_effect=Exception("down")):
-        r = client.get("/api/stats")
-
-    assert r.status_code == 200
-    data = r.get_json()
-    assert data["docs"] == 0
-    assert data["services"] == 0
-    assert data["last_crawl"] is None
-
-
 def test_highlight_stripped_of_html_tags(client):
     """
     Input: GET /api/search?q=animal. OpenSearch returns highlights with empty tags
@@ -499,3 +484,30 @@ def test_cache_set_redis_failure_logs_warning():
     mock_logger.warning.assert_called_once()
     call_kwargs = mock_logger.warning.call_args[1]
     assert call_kwargs.get("exc_info") is True
+
+
+def test_semantic_vector_renders_image_and_titled_link(client):
+    """
+    Input: one image hit whose title is its URL, and one page hit with a title
+    Output: the image renders through /img with caption linking to its page;
+            the page hit shows its title, not the raw URL
+    """
+    hits = [
+        {"score": 0.9, "service": "photos", "url": "http://svc/a.png",
+         "title": "http://svc/a.png", "snippet": "a cat on a sofa",
+         "content_type": "image/png", "page_url": "http://svc/page",
+         "is_image": True},
+        {"score": 0.8, "service": "wiki", "url": "http://svc/page",
+         "title": "Eiffel Tower", "snippet": "iron lattice tower in Paris",
+         "content_type": "text/html", "page_url": "", "is_image": False},
+    ]
+    with patch("flask_app.services.search.get_vector_hits", return_value=(hits, True)), \
+         patch("flask_app.routes.api._cache_get", return_value=None), \
+         patch("flask_app.routes.api._cache_set"):
+        body = client.get("/api/semantic/vector?q=Eiffel").get_data(as_text=True)
+
+    assert "/img?u=" in body
+    assert 'href="http://svc/page"' in body
+    assert "a cat on a sofa" in body
+    assert ">Eiffel Tower<" in body
+    assert ">http://svc/page<" not in body

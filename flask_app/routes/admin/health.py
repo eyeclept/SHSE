@@ -32,12 +32,12 @@ def _get_index_stats(client=None):
         Queries OpenSearch for aggregate statistics. Returns zeros on error.
         Redis caches the result with a short TTL. Tests skip the cache.
     """
-    from flask_app.services.opensearch import get_client
+    from flask_app.services.index_backend import get_backend
     from flask_app.services.cache import cached_json, STATS_TTL
 
     def _compute():
         try:
-            c = client or get_client()
+            c = client or get_backend().get_client()
             # Count, aggregations, and the most-recent document are all
             # returned by one search request (aggs scope over every matching
             # doc regardless of `size`) instead of three separate round trips.
@@ -93,6 +93,8 @@ def index():
 
     health = _check_services()
     stats = _get_index_stats()
+    from flask_app.services.llm_status import snapshot as _llm_snapshot
+    llm_models = _llm_snapshot()
 
     recent_jobs = (
         db.session.query(CrawlJob)
@@ -123,6 +125,7 @@ def index():
         "admin/index.html",
         health=health,
         stats=stats,
+        llm_models=llm_models,
         activity=activity,
         tls_warning=tls_warning,
     )
@@ -151,9 +154,9 @@ def crawl_all():
     Input: None
     Output: redirect to jobs page
     """
-    from celery_worker.tasks.crawl import crawl_all as celery_crawl_all
+    from celery_worker.tasks.harvest import crawl_all as huey_crawl_all
     try:
-        celery_crawl_all.delay()
+        huey_crawl_all.delay()
         flash("Crawl-all dispatched.", "success")
     except Exception:
         logger.warning("Task dispatch failed — Redis unreachable", exc_info=True)
@@ -168,9 +171,9 @@ def reindex_all():
     Input: None
     Output: redirect to jobs page
     """
-    from celery_worker.tasks.index import reindex_all as celery_reindex_all
+    from celery_worker.tasks.index import reindex_all as huey_reindex_all
     try:
-        celery_reindex_all.delay()
+        huey_reindex_all.delay()
         flash("Reindex-all dispatched.", "success")
     except Exception:
         logger.warning("Task dispatch failed — Redis unreachable", exc_info=True)
@@ -185,9 +188,9 @@ def vectorize_pending():
     Input: None
     Output: redirect to jobs page
     """
-    from celery_worker.tasks.vectorize import vectorize_pending as celery_vec
+    from celery_worker.tasks.vectorize import vectorize_pending as huey_vec
     try:
-        celery_vec.delay()
+        huey_vec.delay()
         flash("Vectorize dispatched.", "success")
     except Exception:
         logger.warning("Task dispatch failed — Redis unreachable", exc_info=True)
@@ -204,11 +207,13 @@ def index_ops():
     Input: None
     Output: rendered index operations page
     """
-    from flask_app.services.opensearch import get_client
+    from flask_app.services.index_backend import get_backend
     health = _check_services()
     stats = _get_index_stats()
+    from flask_app.services.llm_status import snapshot as _llm_snapshot
+    llm_models = _llm_snapshot()
     try:
-        client = get_client()
+        client = get_backend().get_client()
         idx_stats = client.indices.stats(index=_INDEX_NAME)
         store_mb = round(
             idx_stats["indices"].get(_INDEX_NAME, {})
@@ -242,11 +247,11 @@ def reindex_all_from_index():
     Input: None
     Output: redirect to index_ops page
     Details:
-        Dispatches the reindex_all Celery task.
+        Dispatches the reindex_all Huey task.
     """
-    from celery_worker.tasks.index import reindex_all as celery_reindex_all
+    from celery_worker.tasks.index import reindex_all as huey_reindex_all
     try:
-        celery_reindex_all.delay()
+        huey_reindex_all.delay()
         flash("Full reindex dispatched.", "success")
     except Exception:
         logger.warning("Task dispatch failed — Redis unreachable", exc_info=True)
@@ -261,9 +266,9 @@ def vectorize_all():
     Input: None
     Output: redirect to index_ops page
     """
-    from celery_worker.tasks.vectorize import vectorize_pending as celery_vec
+    from celery_worker.tasks.vectorize import vectorize_pending as huey_vec
     try:
-        celery_vec.delay()
+        huey_vec.delay()
         flash("Vectorize-all dispatched.", "success")
     except Exception:
         logger.warning("Task dispatch failed — Redis unreachable", exc_info=True)
@@ -280,14 +285,15 @@ def wipe_index():
     Details:
         Drops and recreates the OpenSearch index. Destructive operation.
     """
-    from flask_app.services.opensearch import wipe_index as os_wipe, create_index
+    from flask_app.services.index_backend import get_backend
 
     if request.form.get("confirm_text") != "DROP":
         flash("Confirmation text incorrect — index not wiped.", "error")
         return redirect(url_for("admin.index_ops"))
     try:
-        os_wipe()
-        create_index()
+        backend = get_backend()
+        backend.wipe_index()
+        backend.create_index()
         flash("Index wiped and recreated.", "success")
     except Exception as exc:
         logger.exception("Index wipe/recreate failed")

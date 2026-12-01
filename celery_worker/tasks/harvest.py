@@ -3,26 +3,33 @@ Author: Richard Baldwin
 Date:   2026
 Email: eyeclept@pm.me
 
-Description:
-    Crawl and harvest Celery tasks.
+    Description:
+    Crawl and harvest Huey tasks.
     crawl_target dispatches to the correct harvest function based on target type.
     crawl_all iterates all targets and fans out to crawl_target.
-    scheduled_crawl is the Celery Beat entry point (dispatches by nickname).
+    scheduled_crawl is the scheduler entry point (dispatches by nickname).
 """
 # Imports
-import json
+import logging
 from datetime import datetime
 
-from celery.utils.log import get_task_logger
-from celery_worker.app import celery
-from flask_app.services.nutch import iter_discovered_pages
-from flask_app.services.opensearch import index_document, delete_stale, create_index
+from celery_worker.app import huey
+from flask_app.services.crawler import (
+    _crawler_connect,
+    claim_fetched,
+    finish_index,
+    iter_discovered_pages,
+    queued_urls,
+    row_count,
+    gone_urls,
+)
+from flask_app.services.index_backend import get_backend
 from flask_app.config import Config
-from celery_worker.tasks.utils import _build_app_context
+from celery_worker.tasks.utils import _build_app_context, enqueue
 
 # Globals
 _INDEX_NAME = "shse_pages"
-logger = get_task_logger(__name__)
+logger = logging.getLogger(__name__)
 _OAI_NS = {
     "oai":    "http://www.openarchives.org/OAI/2.0/",
     "dc":     "http://purl.org/dc/elements/1.1/",
@@ -31,15 +38,18 @@ _OAI_NS = {
 
 
 def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None,
-                        incremental=False):
+                        incremental=False, all_links=False):
     """
     Input:
         target_id     - int, CrawlerTarget primary key
         db_session    - SQLAlchemy session
-        nutch_session - optional requests.Session for Nutch (injectable for tests)
+        nutch_session - unused; kept so existing tests can pass a dummy session
         os_client     - optional OpenSearch client (injectable for tests)
-        incremental   - bool, see _nutch_crawl. Only valid for target_type in
+        incremental   - bool, see _http_crawl. Only valid for target_type in
                         ("service", "network") - raises otherwise.
+        all_links     - bool, walk every reachable URL: no depth cap, no URL
+                        cap, no frontier cap, and only unseen URLs are fetched.
+                        Links-only: titles are kept, bodies are not.
     Output:
         int - CrawlJob id of the created job
     Details:
@@ -60,7 +70,9 @@ def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None
 
     job = CrawlJob(
         target_id=target_id,
-        kind="crawl_incremental" if incremental else "crawl",
+        kind="crawl_all" if all_links else (
+            "crawl_incremental" if incremental else "crawl"
+        ),
         status="started",
         started_at=datetime.utcnow(),
     )
@@ -68,19 +80,10 @@ def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None
     db_session.commit()
     logger.info("CrawlJob %s started — target_id=%s task_id=%s", job.id, target_id, job.task_id)
 
-    # Ensure the index exists with the explicit keyword/knn_vector mapping before
-    # any documents are written. Without this, OpenSearch auto-creates the index
-    # with dynamic mapping on the first write, mapping service_nickname as text
-    # instead of keyword, which breaks terms aggregations on every subsequent search.
-    try:
-        create_index(client=os_client)
-    except Exception:
-        logger.warning("CrawlJob %s: create_index failed — index may have wrong mapping", job.id, exc_info=True)
-
     try:
         if target.target_type in ("service", "network"):
-            _nutch_crawl(target, nutch_session, os_client, job=job, db_session=db_session,
-                         incremental=incremental)
+            _http_crawl(target, os_client, job=job, db_session=db_session,
+                         incremental=incremental, all_links=all_links)
         elif target.target_type == "oai-pmh":
             _harvest_oai_impl(target, os_client)
         elif target.target_type == "feed":
@@ -102,57 +105,39 @@ def _crawl_target_impl(target_id, db_session, nutch_session=None, os_client=None
 
     db_session.commit()
 
-    # Auto-trigger vectorization after a successful crawl when LLM is configured.
-    # Runs as a separate Celery task so it doesn't block or fail the crawl status.
-    try:
-        from flask_app.config import Config
-        if Config.LLM_API_BASE:
-            from celery_worker.tasks.vectorize import vectorize_pending
-            vectorize_pending.delay()
-    except Exception:
-        logger.warning("Failed to dispatch vectorize_pending after crawl job %s", job.id, exc_info=True)
-
     return job.id
 
 
-def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_session=None,
-                  incremental=False):
+def _http_crawl(target, os_client=None, job=None, db_session=None,
+                  incremental=False, all_links=False):
     """
     Input:
-        target        - CrawlerTarget ORM object (type service or network)
-        nutch_session - unused; kept for signature compatibility with tests
-        os_client     - optional OpenSearch client
-        job           - optional CrawlJob ORM row; updated with progress %
-        db_session    - optional SQLAlchemy session; required when job is set
-                        or when incremental=True (frontier_state is persisted
-                        onto target and needs a commit)
-        incremental   - bool. False (default): restart BFS from the seed URL
-                        (the "check for updates" path) and call delete_stale
-                        at the end, since every reachable page was re-visited.
-                        True: resume from target.frontier_state's leftover
-                        queue instead of the seed (or start at the seed if no
-                        frontier is saved yet), and skip delete_stale - this
-                        run only touches a slice of the known pages, so
-                        anything not re-visited is NOT necessarily gone.
+        target      - CrawlerTarget ORM object (type service or network)
+        os_client   - unused; kept for signature compatibility with tests
+        job         - optional CrawlJob ORM row
+        db_session  - optional SQLAlchemy session when job is set
+        incremental - bool. False re-verifies every URL except rows already
+                      staged or marked index_failed; True resumes queued rows.
+        all_links   - bool. Walk the whole link graph: unseen URLs only, no
+                      depth, URL, or frontier cap, and links-only capture. The
+                      row's existence is the base case, so a revisited URL
+                      stops recursion.
     Output: None
     Details:
-        BFS-crawls the target, discovers same-host pages up to max_depth,
-        fetches each page's text, and indexes it to OpenSearch. Nutch is not
-        used for URL discovery; iter_discovered_pages handles link extraction
-        directly so no Nutch PARSE step is required.
-        Both modes persist the leftover (discovered-but-unfetched) frontier
-        onto target.frontier_state so a later incremental run can continue
-        discovery from wherever this run's max_urls budget cut off.
-        Progress is written to job.progress (0-90%) as pages are indexed;
-        the final 100% is set by _crawl_target_impl on success.
+        Discovery only. Changed pages and their images land in SQLite as
+        "fetched"; unchanged pages stay "indexed". The index task drains the
+        staged rows. A slow or offline search backend cannot fail this stage,
+        so URL collection keeps running.
     """
     nickname = target.nickname or target.network or str(target.id)
     tls_ok = bool(target.tls_verify)
     run_start = datetime.utcnow().isoformat()
+    db_path = Config.CRAWLER_DB_PATH
+    target_key = str(target.id)
+    port = target.port or 80
 
     if target.target_type == "service":
         protocol = target.service or "http"
-        port = target.port or 80
         route = target.route or "/"
         seed_url = f"{protocol}://{target.url}:{port}{route}"
     else:
@@ -161,91 +146,171 @@ def _nutch_crawl(target, nutch_session=None, os_client=None, job=None, db_sessio
     if not seed_url:
         return
 
-    resume_queue = None
-    if incremental:
-        if target.frontier_state is not None:
-            resume_queue = [tuple(item) for item in json.loads(target.frontier_state)]
-        if resume_queue == []:
-            logger.info(
-                "_nutch_crawl: target '%s' has an empty frontier — "
-                "already fully discovered, nothing new to crawl", nickname,
-            )
-            return
+    if incremental and queued_urls(db_path, target_key) == 0:
+        logger.info(
+            "_http_crawl: target '%s' has an empty SQLite frontier",
+            nickname,
+        )
+        return
 
-    depth = target.crawl_depth if target.crawl_depth is not None else Config.NUTCH_DEFAULT_DEPTH
-    # Streamed: each page is fetched once during discovery and yielded with its
-    # text, so we neither fetch a page twice nor hold every page's text in
-    # memory at once (the latter OOM-killed a 20k-URL crawl on this 3.6GiB host).
-    pages = iter_discovered_pages(
-        seed_url, tls_verify=tls_ok, max_depth=depth,
-        max_urls=Config.NUTCH_MAX_URLS,
-        resume_queue=resume_queue,
-    )
+    depth = target.crawl_depth if target.crawl_depth is not None else Config.CRAWLER_DEFAULT_DEPTH
+    max_urls = Config.CRAWLER_MAX_URLS
+    max_frontier = None
+    if all_links:
+        depth = -1
+        max_urls = 0
+        max_frontier = 0
+        incremental = True
+    crawl_kwargs = {"tls_verify": tls_ok, "max_depth": depth, "max_urls": max_urls,
+                    "resume": incremental, "db_path": db_path,
+                    "target_key": target_key, "links_only": all_links}
+    if max_frontier is not None:
+        crawl_kwargs["max_frontier"] = max_frontier
+    pages = iter_discovered_pages(seed_url, **crawl_kwargs)
 
-    documents_indexed = 0
     pages_seen = 0
     last_progress = -1
-    # The streamed crawl does not know the page total up front, so progress is
-    # measured against this run's max_urls budget instead of len(pages).
-    budget = max(1, Config.NUTCH_MAX_URLS)
-    leftover_queue = []
+    budget = max_urls if max_urls > 0 else 0
     while True:
         try:
-            url, title, page_text = next(pages)
-        except StopIteration as stop:
-            # A generator's return value arrives as StopIteration.value; here
-            # that is the leftover (discovered-but-unfetched) frontier.
-            leftover_queue = stop.value or []
+            next(pages)
+        except StopIteration:
             break
 
         pages_seen += 1
-        if not page_text or page_text == url:
-            logger.warning("_nutch_crawl: skipping %s — no text extracted", url)
-        else:
-            index_document(
-                url=url,
-                port=target.port or 80,
-                title=title,
-                crawled_at=datetime.utcnow().isoformat(),
-                service_nickname=nickname,
-                content_type="text/html",
-                text=page_text,
-                source_type="nutch",
-                client=os_client,
-            )
-            documents_indexed += 1
-        # Commit progress only when the integer percentage actually advances,
-        # so a large crawl does ~90 DB writes instead of one per URL.
-        if job is not None and db_session is not None:
+        if job is not None and db_session is not None and budget:
             pct = min(90, int(pages_seen / budget * 90))
             if pct != last_progress:
                 job.progress = pct
                 db_session.commit()
                 last_progress = pct
 
-    if pages_seen == 0:
+    staged = row_count(db_path, target_key)
+    if pages_seen == 0 and staged == 0:
         raise RuntimeError(
             f"iter_discovered_pages yielded no reachable URLs from seed {seed_url!r} — "
             "check network connectivity between the crawler and the target host "
             "(e.g. Docker cannot reach the target network)"
         )
-    if documents_indexed == 0:
-        raise RuntimeError(
-            f"_nutch_crawl indexed 0 documents from {pages_seen} discovered URL(s) "
-            f"(seed {seed_url!r}) — all pages returned no extractable text"
+    if pages_seen == 0:
+        logger.info(
+            "_http_crawl: no URLs need discovery for '%s'; %d row(s) already staged",
+            nickname, staged,
         )
+
+    leftover_n = queued_urls(db_path, target_key)
     logger.info(
-        "_nutch_crawl: indexed %d document(s) from %d page(s) for target '%s'; "
-        "%d URL(s) left in the frontier",
-        documents_indexed, pages_seen, nickname, len(leftover_queue),
+        "_http_crawl: %d page(s) for target '%s'; %d URL(s) left queued; "
+        "indexing is a separate stage",
+        pages_seen, nickname, leftover_n,
     )
 
-    target.frontier_state = json.dumps(leftover_queue)
-    if db_session is not None:
-        db_session.commit()
+    index_pending.delay(
+        target.id, run_start=run_start, incremental=incremental and not all_links,
+        port=port, service_nickname=nickname,
+    )
+
+
+@huey.task(retries=3, retry_delay=30)
+def index_pending(target_id, run_start=None, incremental=False,
+                        port=80, service_nickname=None, batch_size=50):
+    """
+    Input:
+        target_id        - int, CrawlerTarget primary key
+        run_start        - ISO crawl start; unused, kept for signature
+                           compatibility
+        incremental      - bool; a full pass deletes index documents for URLs
+                           recorded gone
+        port             - int recorded on the document
+        service_nickname - facet value; defaults to the target id
+        batch_size       - rows claimed per transaction
+    Output: dict - {"indexed": int, "failed": int, "state": "ok"|"unavailable"}
+    Details:
+        Reads rows in state "fetched" straight from SQLite, so no page is
+        fetched twice. An unavailable backend at start returns "unavailable"
+        and leaves the rows. Per-document failures are counted, retried by a
+        later claim in the same pass, and never raise, so discovery stays
+        decoupled from search health.
+    """
+    db_path = Config.CRAWLER_DB_PATH
+    target_key = str(target_id)
+    indexed = 0
+    failed = 0
+
+    try:
+        backend = get_backend()
+        backend.create_index()
+    except Exception:
+        logger.exception("index_pending: backend unavailable; rows left fetched")
+        return {"indexed": 0, "failed": 0, "state": "unavailable"}
+
+    conn = _crawler_connect(db_path)
+    try:
+        # A killed index pass leaves rows in "indexing". Put them back so the
+        # next pass retries them instead of stranding the content.
+        conn.execute(
+            "UPDATE pages SET state='fetched'"
+            " WHERE target_key=? AND state='indexing'",
+            (target_key,),
+        )
+        conn.commit()
+        while True:
+            rows = claim_fetched(conn, target_key, batch_size)
+            if not rows:
+                break
+            for url, _depth, title, text, content_type, page_url, fetched_at in rows:
+                ok = True
+                try:
+                    backend.index_document(
+                        url=url,
+                        port=port,
+                        title=title or url,
+                        crawled_at=fetched_at or datetime.utcnow().isoformat(),
+                        service_nickname=service_nickname or target_key,
+                        content_type=content_type or "text/html",
+                        text=text or title or url,
+                        source_type="crawler",
+                        page_url=page_url,
+                        full_text=bool(text),
+                    )
+                    indexed += 1
+                except Exception:
+                    ok = False
+                    failed += 1
+                    logger.exception("index_pending: index write failed for %s", url)
+                finish_index(conn, target_key, url, ok)
+            conn.commit()
+    finally:
+        conn.close()
 
     if not incremental:
-        delete_stale(nickname, run_start, client=os_client)
+        # Drop only URLs this target proved gone. A cutoff on crawl time would
+        # delete pages that were merely unchanged: they are not rewritten, so
+        # their stored crawled_at still predates this run.
+        try:
+            gone = gone_urls(db_path, target_key)
+            if gone:
+                backend.delete_urls(service_nickname or target_key, gone)
+        except Exception:
+            logger.exception("index_pending: delete_urls failed")
+
+    try:
+        from flask_app.config import Config as _Cfg
+        if _Cfg.LLM_API_BASE:
+            from celery_worker.tasks.vectorize import vectorize_pending
+            vectorize_pending.delay()
+            if _Cfg.CAPTION_ENABLED:
+                from celery_worker.tasks.caption import caption_pending
+                caption_pending.delay()
+    except Exception:
+        logger.warning("index_pending: could not enqueue follow-up tasks", exc_info=True)
+
+    logger.info("index_pending: indexed=%d failed=%d target=%s",
+                indexed, failed, service_nickname or target_key)
+    return {"indexed": indexed, "failed": failed, "state": "ok"}
+
+
+index_pending.delay = enqueue(index_pending)
 
 
 def _oai_fetch(base_url, endpoint, resumption_token=None):
@@ -314,7 +379,7 @@ def _index_oai_doc(doc, nickname, os_client):
         both the streaming real-fetch path and the _docs test-injection path so
         their behaviour stays identical.
     """
-    index_document(
+    get_backend().index_document(
         url=doc["url"],
         port=80,
         title=doc.get("title", ""),
@@ -356,7 +421,7 @@ def _harvest_oai_impl(target, os_client=None, _docs=None):
             if not token:
                 break
 
-    delete_stale(nickname, run_start, client=os_client)
+    get_backend().delete_stale(nickname, run_start, client=os_client)
 
 
 def _feed_fetch(base_url, feed_path):
@@ -428,7 +493,7 @@ def _harvest_feeds_impl(target, os_client=None, _docs=None):
         docs = _feed_fetch(target.url or "", target.feed_path or "/rss")
 
     for doc in docs:
-        index_document(
+        get_backend().index_document(
             url=doc["url"],
             port=80,
             title=doc.get("title", ""),
@@ -440,7 +505,7 @@ def _harvest_feeds_impl(target, os_client=None, _docs=None):
             client=os_client,
         )
 
-    delete_stale(nickname, run_start, client=os_client)
+    get_backend().delete_stale(nickname, run_start, client=os_client)
 
 
 def _push_api_content_impl(target, os_client=None, _docs=None):
@@ -477,7 +542,7 @@ def _push_api_content_impl(target, os_client=None, _docs=None):
                 )
 
     for doc in docs:
-        index_document(
+        get_backend().index_document(
             url=doc["url"],
             port=80,
             title=doc.get("title", ""),
@@ -489,10 +554,25 @@ def _push_api_content_impl(target, os_client=None, _docs=None):
             client=os_client,
         )
 
-    delete_stale(nickname, run_start, client=os_client)
+    get_backend().delete_stale(nickname, run_start, client=os_client)
 
 
-@celery.task(autoretry_for=(Exception,), max_retries=3, default_retry_delay=30)
+@huey.task(retries=3, retry_delay=30)
+def _crawl_target_task(target_id, nutch_session=None, os_client=None):
+    """
+    Input:
+        target_id      - int, CrawlerTarget primary key
+        nutch_session  - injectable requests.Session for Nutch (tests only)
+        os_client      - injectable OpenSearch client (tests only)
+    Output: int - CrawlJob id
+    Details:
+        Opens the Flask app context and runs _crawl_target_impl on the consumer.
+    """
+    app, db = _build_app_context()
+    with app.app_context():
+        return _crawl_target_impl(target_id, db.session, nutch_session, os_client)
+
+
 def crawl_target(target_id, _db_session=None, _nutch_session=None, _os_client=None):
     """
     Input:
@@ -504,15 +584,71 @@ def crawl_target(target_id, _db_session=None, _nutch_session=None, _os_client=No
     Details:
         Creates a CrawlJob row, routes to the appropriate harvest function based
         on target_type, and updates the job status on completion.
+        Test-injected kwargs run in-process; otherwise enqueues via Huey.
+        delay = enqueue(task) keeps crawl_target.delay(...) still enqueues.
     """
     if _db_session is not None:
         return _crawl_target_impl(target_id, _db_session, _nutch_session, _os_client)
+    return _crawl_target_task(target_id, _nutch_session, _os_client)
+
+
+crawl_target.delay = enqueue(_crawl_target_task)
+
+
+@huey.task(retries=3, retry_delay=30)
+def _crawl_all_links_task(target_id, nutch_session=None, os_client=None):
+    """
+    Input:
+        target_id - int, CrawlerTarget primary key
+        nutch_session, os_client - injectable collaborators for tests
+    Output: int - CrawlJob id
+    Details:
+        Opens the app context and walks every reachable URL from the seed.
+    """
     app, db = _build_app_context()
     with app.app_context():
-        return _crawl_target_impl(target_id, db.session, _nutch_session, _os_client)
+        return _crawl_target_impl(target_id, db.session, nutch_session, os_client,
+                                  all_links=True)
 
 
-@celery.task(autoretry_for=(Exception,), max_retries=3, default_retry_delay=30)
+def crawl_all_links(target_id, _db_session=None, _nutch_session=None,
+                    _os_client=None):
+    """
+    Input:
+        target_id - int, CrawlerTarget primary key
+        _db_session, _nutch_session, _os_client - test injection
+    Output: int - CrawlJob id
+    Details:
+        Enqueues a whole-site walk: no depth or URL cap, and a URL already in
+        the frontier is never fetched again.
+    """
+    if _db_session is not None:
+        return _crawl_target_impl(target_id, _db_session, _nutch_session,
+                                  _os_client, all_links=True)
+    return _crawl_all_links_task(target_id, _nutch_session, _os_client)
+
+
+crawl_all_links.delay = enqueue(_crawl_all_links_task)
+
+
+@huey.task(retries=3, retry_delay=30)
+def _crawl_incremental_task(target_id, nutch_session=None, os_client=None):
+    """
+    Input:
+        target_id      - int, CrawlerTarget primary key (must be service/network)
+        nutch_session  - injectable requests.Session for Nutch (tests only)
+        os_client      - injectable OpenSearch client (tests only)
+    Output: int - CrawlJob id
+    Details:
+        Opens the Flask app context and runs the incremental crawl on the
+        consumer.
+    """
+    app, db = _build_app_context()
+    with app.app_context():
+        return _crawl_target_impl(target_id, db.session, nutch_session, os_client,
+                                   incremental=True)
+
+
 def crawl_incremental(target_id, _db_session=None, _nutch_session=None, _os_client=None):
     """
     Input:
@@ -522,78 +658,123 @@ def crawl_incremental(target_id, _db_session=None, _nutch_session=None, _os_clie
         _os_client     - injectable OpenSearch client (tests only)
     Output: int - CrawlJob id
     Details:
-        Resumes BFS discovery from target.frontier_state (the leftover queue
-        from the last crawl/incremental run) instead of restarting at the
-        seed URL, so each call reaches further into the target's link graph
-        rather than re-walking the same pages. Does not call delete_stale —
-        this run only touches a slice of the known pages, so anything not
-        re-visited is not necessarily gone (use crawl_target/reindex_target
-        for that "check for updates + removals" pass). A no-op (job succeeds
-        immediately) once frontier_state is an empty list, meaning the target
-        has been fully discovered.
+        Resumes BFS discovery from the queued rows in data/crawler.sqlite
+        instead of restarting at the seed URL, so each call reaches further
+        into the target's link graph rather than re-walking the same pages.
+        Does not call delete_stale — this run only touches a slice of the
+        known pages, so anything not re-visited is not necessarily gone (use
+        crawl_target/reindex_target for that "check for updates + removals"
+        pass). A no-op (job succeeds immediately) when no rows are queued,
+        meaning the target has been fully discovered.
+        The legacy CrawlerTarget.frontier_state column is no longer written;
+        SQLite is the only frontier.
+        Test-injected kwargs run in-process; otherwise enqueues via Huey.
+        delay = enqueue(task) keeps crawl_incremental.delay(...) still enqueues.
     """
     if _db_session is not None:
         return _crawl_target_impl(target_id, _db_session, _nutch_session, _os_client,
                                    incremental=True)
-    app, db = _build_app_context()
-    with app.app_context():
-        return _crawl_target_impl(target_id, db.session, _nutch_session, _os_client,
-                                   incremental=True)
+    return _crawl_incremental_task(target_id, _nutch_session, _os_client)
 
 
-@celery.task
-def crawl_all(_db_session=None):
+crawl_incremental.delay = enqueue(_crawl_incremental_task)
+
+
+@huey.task()
+def _crawl_all_task():
     """
-    Input:
-        _db_session - injectable SQLAlchemy session (tests only)
-    Output: list[str] - Celery AsyncResult IDs of dispatched crawl_target tasks
+    Input: None
+    Output: list[str] - Huey Result IDs of dispatched crawl_target tasks
     Details:
-        Queries all CrawlerTarget rows and dispatches crawl_target.delay() for each.
+        Opens the Flask app context and dispatches crawl_target.delay() for
+        each CrawlerTarget row on the consumer.
     """
     from flask_app.models.crawler_target import CrawlerTarget
 
-    def _impl(db_session):
-        targets = db_session.query(CrawlerTarget).all()
+    app, db = _build_app_context()
+    with app.app_context():
+        targets = db.session.query(CrawlerTarget).all()
         results = []
         for target in targets:
             r = crawl_target.delay(target.id)
             results.append(r.id)
         return results
 
+
+def crawl_all(_db_session=None):
+    """
+    Input:
+        _db_session - injectable SQLAlchemy session (tests only)
+    Output: list[str] - Huey Result IDs of dispatched crawl_target tasks
+    Details:
+        Queries all CrawlerTarget rows and dispatches crawl_target.delay() for each.
+        Test-injected kwargs run in-process; otherwise enqueues via Huey.
+        delay = enqueue(task) keeps crawl_all.delay() still enqueues.
+    """
     if _db_session is not None:
-        return _impl(_db_session)
+        from flask_app.models.crawler_target import CrawlerTarget
+
+        targets = _db_session.query(CrawlerTarget).all()
+        results = []
+        for target in targets:
+            r = crawl_target.delay(target.id)
+            results.append(r.id)
+        return results
+    return _crawl_all_task()
+
+
+crawl_all.delay = enqueue(_crawl_all_task)
+
+
+@huey.task()
+def _scheduled_crawl_task(nickname, nutch_session=None, os_client=None):
+    """
+    Input:
+        nickname       - str, the target's nickname (schedule key)
+        nutch_session  - injectable requests.Session for Nutch (tests only)
+        os_client      - injectable OpenSearch client (tests only)
+    Output: int - CrawlJob id, or None if no target found
+    Details:
+        Opens the Flask app context, looks up the target by nickname and calls
+        _crawl_target_impl directly on the consumer (no second dispatch).
+    """
+    from flask_app.models.crawler_target import CrawlerTarget
+
     app, db = _build_app_context()
     with app.app_context():
-        return _impl(db.session)
+        target = db.session.query(CrawlerTarget).filter_by(nickname=nickname).first()
+        if target is None:
+            logger.warning("scheduled_crawl: no target found for nickname '%s' — skipping", nickname)
+            return None
+        return _crawl_target_impl(target.id, db.session, nutch_session, os_client)
 
 
-@celery.task
 def scheduled_crawl(nickname, _db_session=None, _nutch_session=None, _os_client=None):
     """
     Input:
-        nickname       - str, the target's nickname (used as Beat schedule key)
+        nickname       - str, the target's nickname (schedule key)
         _db_session    - injectable SQLAlchemy session (tests only)
         _nutch_session - injectable requests.Session for Nutch (tests only)
         _os_client     - injectable OpenSearch client (tests only)
     Output: int - CrawlJob id, or None if no target found
     Details:
-        Celery Beat entry point. Looks up the target by nickname and
+        Scheduler entry point. Looks up the target by nickname and
         calls _crawl_target_impl directly (avoiding a second task dispatch).
+        Test-injected kwargs run in-process; otherwise enqueues via Huey.
+        delay = enqueue(task) keeps scheduled_crawl.delay(...) still enqueues.
     """
-    from flask_app.models.crawler_target import CrawlerTarget
+    if _db_session is not None:
+        from flask_app.models.crawler_target import CrawlerTarget
 
-    def _impl(db_session):
-        target = db_session.query(CrawlerTarget).filter_by(nickname=nickname).first()
+        target = _db_session.query(CrawlerTarget).filter_by(nickname=nickname).first()
         if target is None:
             logger.warning("scheduled_crawl: no target found for nickname '%s' — skipping", nickname)
             return None
-        return _crawl_target_impl(target.id, db_session, _nutch_session, _os_client)
+        return _crawl_target_impl(target.id, _db_session, _nutch_session, _os_client)
+    return _scheduled_crawl_task(nickname, _nutch_session, _os_client)
 
-    if _db_session is not None:
-        return _impl(_db_session)
-    app, db = _build_app_context()
-    with app.app_context():
-        return _impl(db.session)
+
+scheduled_crawl.delay = enqueue(_scheduled_crawl_task)
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ def test_requirements_import():
         "sqlalchemy",
         "flask_sqlalchemy",
         "pymysql",
-        "celery",
+        "huey",
         "redis",
         "opensearchpy",
         "requests",

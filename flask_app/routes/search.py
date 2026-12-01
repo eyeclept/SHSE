@@ -4,8 +4,8 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Search blueprint. Home page, BM25 search results, per-user history,
-    and user settings.
+    Search blueprint. Home page, BM25 and image search results, per-user
+    history, and user settings.
 """
 # Imports
 import logging
@@ -13,7 +13,7 @@ import logging
 from flask import Blueprint, render_template, request, session
 from flask_login import current_user, login_required
 from markupsafe import escape, Markup
-from flask_app.services.opensearch import get_client
+from flask_app.services.index_backend import get_backend
 from flask_app.services.search import preprocess_query, execute_bm25
 from flask_app.services.inline import build_inline_card
 
@@ -21,11 +21,25 @@ from flask_app.services.inline import build_inline_card
 search_bp = Blueprint("search", __name__)
 logger = logging.getLogger(__name__)
 
+
+def get_client():
+    """
+    Input: None
+    Output: index client for the configured search backend
+    Details:
+        Resolves Config.SEARCH_BACKEND on each call, so a backend swap is
+        one config key. Request handlers and tests share this accessor.
+    """
+    return get_backend().get_client()
+
+
 _PAGE_SIZE = 10
 _MAX_PAGE = 100000 // _PAGE_SIZE   # OpenSearch max_result_window / page size
 _INDEX_NAME = "shse_pages"
 _HL_OPEN = '<strong class="shse-hit">'
 _HL_CLOSE = "</strong>"
+_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+_IMAGE_LOAD_ERROR = "Could not load or embed that image."
 
 
 def _safe_highlight_frag(frag):
@@ -94,6 +108,263 @@ def _get_stats():
     return cached_json("shse:stats:home", STATS_TTL, _compute)
 
 
+def _map_image_hits(hits):
+    """
+    Input: hits - list of OpenSearch hit dicts
+    Output: list of result row dicts for results.html
+    Details:
+        Maps image documents to the result shape the template expects.
+    """
+    rows = []
+    for h in hits:
+        src = h.get("_source", {})
+        url = src.get("url", "")
+        text = src.get("text") or ""
+        rows.append({
+            "id": h["_id"],
+            "title": text or url,
+            "url": url,
+            "page_url": src.get("page_url") or url,
+            "service": src.get("service_nickname", ""),
+            "service_label": src.get("service_nickname", ""),
+            "port": src.get("port", 80),
+            "crawled_at": (src.get("crawled_at") or "")[:10],
+            "content_type": src.get("content_type", ""),
+            "snippet_html": Markup(escape(text)),
+            "chunks": 1,
+            "vectorized": bool(src.get("vectorized", False)),
+            "is_image": True,
+        })
+    return rows
+
+
+def _render_image_results(q="", tab="images", result_rows=None, image_url=None,
+                          image_error=None, tab_counts=None):
+    """
+    Input: q, tab, result_rows, image_url, image_error
+    Output: rendered results.html for an image search
+    Details:
+        Supplies the same template keys as the BM25 path with empty
+        keyword-search extras.
+    """
+    from flask_app.config import Config
+    from flask_app.services.llm import is_llm_available
+
+    result_rows = result_rows or []
+    llm_available = is_llm_available() if bool(Config.LLM_API_BASE) else False
+    total = len(result_rows)
+    return render_template(
+        "results.html",
+        q=q,
+        preprocessed_q=None,
+        rewritten_q=None,
+        raw=False,
+        raw_param=None,
+        tab=tab,
+        results=result_rows,
+        total=total,
+        took_ms=0,
+        page=1,
+        page_count=1,
+        tab_counts=tab_counts or {"all": 0, "images": total},
+        related=[],
+        vector_hits=[],
+        keyword_chips=[],
+        sources=[],
+        ai_summary=None,
+        show_bm25_warning=False,
+        llm_available=llm_available,
+        search_error=None,
+        filter_services=[],
+        sort="relevance",
+        answer_card=None,
+        ai_context=None,
+        image_url=image_url,
+        image_error=image_error,
+    )
+
+
+def _image_hits_from_embedding(embedding):
+    """
+    Input: embedding - list[float] query vector
+    Output: list of image result row dicts
+    Details:
+        Runs vector_search restricted to image/* documents.
+    """
+    hits = get_backend().vector_search(
+        embedding,
+        k=_PAGE_SIZE,
+        client=get_client(),
+        content_type_prefix="image/",
+    )
+    return _map_image_hits(hits)
+
+
+def _results_reverse_image(image_url):
+    """
+    Input: image_url - absolute URL of the query image
+    Output: rendered results.html
+    Details:
+        Embeds the remote image and searches image documents. Does not
+        run BM25 or write search history.
+    """
+    from flask_app.services.llm import get_image_embedding_from_url
+
+    embedding = get_image_embedding_from_url(image_url)
+    if embedding is None:
+        return _render_image_results(
+            image_url=image_url, image_error=_IMAGE_LOAD_ERROR,
+        )
+    try:
+        rows = _image_hits_from_embedding(embedding)
+    except Exception as exc:
+        logger.exception("Image vector search failed: %s", exc)
+        return _render_image_results(
+            image_url=image_url, image_error=_IMAGE_LOAD_ERROR,
+        )
+    return _render_image_results(image_url=image_url, result_rows=rows)
+
+
+def _results_image_upload():
+    """
+    Input: multipart file field named image
+    Output: 400, 413, or rendered results.html
+    Details:
+        Embeds an uploaded image and searches image documents. Does not
+        run BM25 or write search history.
+    """
+    from flask import abort
+    from flask_app.services.llm import get_image_embedding
+
+    f = request.files.get("image")
+    if f is None or not f.filename:
+        if (request.content_length or 0) > _IMAGE_MAX_BYTES:
+            return ("Image too large.", 413)
+        abort(400)
+    raw = f.read()
+    if len(raw) > _IMAGE_MAX_BYTES:
+        return ("Image too large.", 413)
+    mime = f.mimetype or ""
+    if not mime.startswith("image/"):
+        abort(400)
+    embedding = get_image_embedding(raw, mime)
+    if embedding is None:
+        return _render_image_results(image_error=_IMAGE_LOAD_ERROR)
+    try:
+        rows = _image_hits_from_embedding(embedding)
+    except Exception as exc:
+        logger.exception("Image vector search failed: %s", exc)
+        return _render_image_results(image_error=_IMAGE_LOAD_ERROR)
+    return _render_image_results(result_rows=rows)
+
+
+def _results_images_tab(q):
+    """
+    Input: q - text query
+    Output: rendered results.html
+    Details:
+        Keyword search over image documents. Image text carries the alt text
+        and the caption written by the description pass, so the tab needs no
+        embedding call and stays responsive when the LLM gateway is down.
+    """
+    if not q:
+        return _render_image_results(q=q, tab="images")
+    backend = get_backend()
+    client = get_client()
+    try:
+        hits = backend.bm25_search(
+            q, k=_PAGE_SIZE, client=client, content_type="image/*",
+        )
+        all_total = backend.count_bm25(q, client=client)
+        images_total = backend.count_bm25(q, client=client, content_type="image/*")
+    except Exception as exc:
+        logger.exception("Image tab keyword search failed: %s", exc)
+        return _render_image_results(
+            q=q, tab="images",
+            image_error="Image search is unavailable.",
+        )
+    return _render_image_results(q=q, tab="images", result_rows=_map_image_hits(hits),
+                                 tab_counts={"all": all_total, "images": images_total})
+
+
+def _allowed_image_hosts():
+    """
+    Input: None
+    Output: set of host[:port] strings the crawler knows about
+    Details:
+        The image proxy only fetches from hosts that appear in the crawler
+        target table, so the endpoint cannot be used as an open SSRF relay.
+    """
+    from flask_app import db
+    from flask_app.models.crawler_target import CrawlerTarget
+    import urllib.parse
+
+    hosts = set()
+    try:
+        for target in db.session.query(CrawlerTarget).all():
+            for value in (target.url, target.network):
+                if not value:
+                    continue
+                parsed = urllib.parse.urlparse(
+                    value if "://" in value else f"http://{value}"
+                )
+                if parsed.hostname:
+                    port = parsed.port or target.port
+                    hosts.add(parsed.hostname.lower())
+                    if port:
+                        hosts.add(f"{parsed.hostname.lower()}:{port}")
+    except Exception:
+        logger.warning("image proxy: could not read targets", exc_info=True)
+    return hosts
+
+
+@search_bp.route("/img")
+def image_proxy():
+    """
+    Input: u - absolute http(s) image URL (query parameter)
+    Output: the image bytes with its content type, or 400/403/404/413
+    Details:
+        Pages are served over HTTPS while crawled hosts speak HTTP, so a direct
+        hotlink is blocked as mixed content. This streams the image through the
+        app without storing it; the browser caches it. Only hosts present in
+        the crawler target table are allowed.
+    """
+    import urllib.parse
+    import requests as _requests
+
+    raw = (request.args.get("u") or "").strip()
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ("Bad image URL.", 400)
+    host = parsed.hostname.lower()
+    port = parsed.port
+    allowed = _allowed_image_hosts()
+    if host not in allowed and (f"{host}:{port}" if port else host) not in allowed:
+        return ("Image host is not a crawl target.", 403)
+    try:
+        resp = _requests.get(raw, timeout=10, stream=True)
+        resp.raise_for_status()
+    except Exception:
+        logger.warning("image proxy: fetch failed for %s", raw, exc_info=True)
+        return ("Image unavailable.", 404)
+    final = urllib.parse.urlparse(resp.url)
+    if final.hostname and final.hostname.lower() not in allowed:
+        resp.close()
+        return ("Image host is not a crawl target.", 403)
+    ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if not ctype.startswith("image/"):
+        resp.close()
+        return ("Not an image.", 415)
+    content = resp.content
+    resp.close()
+    if len(content) > 5 * 1024 * 1024:
+        return ("Image too large.", 413)
+    from flask import Response
+    out = Response(content, mimetype=ctype)
+    out.headers["Cache-Control"] = "public, max-age=86400"
+    return out
+
+
 @search_bp.route("/", methods=["GET"])
 def home():
     """
@@ -105,19 +376,29 @@ def home():
     return render_template("home.html", stats=_get_stats())
 
 
-@search_bp.route("/search", methods=["GET"])
+@search_bp.route("/search", methods=["GET", "POST"])
 def results():
     """
-    Input: q, tab, page, raw, filter_service, sort
+    Input: q, tab, page, raw, filter_service, sort, image_url; POST file field image
     Output: rendered results.html
     Details:
-        Runs BM25 search with typo tolerance and highlighting.
-        Builds an inline answer card when the query is non-empty.
+        GET with q and no image params runs BM25 as before.
+        GET image_url and POST image run reverse-image vector search.
+        tab=images with q runs text-to-image vector search.
         Semantic vector search and AI summary load later via HTMX.
         Saves the query to search_history when a logged-in user searches.
     """
+    if request.method == "POST":
+        return _results_image_upload()
+
+    image_url = request.args.get("image_url", "").strip()
+    if image_url:
+        return _results_reverse_image(image_url)
+
     q = request.args.get("q", "").strip()
     tab = request.args.get("tab", "all")
+    if tab == "images":
+        return _results_images_tab(q)
     raw = request.args.get("raw", "") in ("1", "true")
     filter_services = request.args.getlist("filter_service") or None
     sort = request.args.get("sort", "relevance")
@@ -222,7 +503,7 @@ def results():
         # commented out in results.html until per-type classification exists, so
         # passing hardcoded zeros for them was dead/misleading. The template's
         # tab_counts.get(key, 0) supplies the 0 fallback if they are re-enabled.
-        tab_counts={"all": total},
+        tab_counts={"all": total, "images": _images_total(search_q)},
         related=[],
         vector_hits=[],
         keyword_chips=[],
@@ -235,7 +516,27 @@ def results():
         sort=sort,
         answer_card=answer_card,
         ai_context=ai_context,
+        image_url=None,
+        image_error=None,
     )
+
+
+def _images_total(query):
+    """
+    Input: query - preprocessed search string
+    Output: int - image documents matching the query, 0 on backend failure
+    Details:
+        The tab strip must show the image count on the All tab as well, so this
+        asks the backend for one filtered count.
+    """
+    if not query:
+        return 0
+    try:
+        return get_backend().count_bm25(
+            query, client=get_client(), content_type="image/*")
+    except Exception:
+        logger.warning("image count failed", exc_info=True)
+        return 0
 
 
 def _save_history(query):

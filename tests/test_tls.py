@@ -80,14 +80,14 @@ def test_fetch_page_text_passes_tls_verify_false():
     Details:
         Verifies the per-target TLS bypass is forwarded to the HTTP request.
     """
-    from flask_app.services.nutch import _fetch_page_text
+    from flask_app.services.crawler import _fetch_page_text
 
     mock_resp = MagicMock()
     mock_resp.raise_for_status.return_value = None
     mock_resp.headers = {"Content-Type": "text/html"}
     mock_resp.text = "<html><body><p>Hello</p></body></html>"
 
-    with patch("flask_app.services.nutch.requests.get", return_value=mock_resp) as mock_get:
+    with patch("flask_app.services.crawler.requests.get", return_value=mock_resp) as mock_get:
         _fetch_page_text("http://internal.lab/page", tls_verify=False)
 
     call_kwargs = mock_get.call_args.kwargs
@@ -99,23 +99,23 @@ def test_fetch_page_text_passes_tls_verify_true():
     Input: _fetch_page_text called with tls_verify=True (default)
     Output: requests.get is called with verify=True
     """
-    from flask_app.services.nutch import _fetch_page_text
+    from flask_app.services.crawler import _fetch_page_text
 
     mock_resp = MagicMock()
     mock_resp.raise_for_status.return_value = None
     mock_resp.headers = {"Content-Type": "text/html"}
     mock_resp.text = "<html><body><p>Hello</p></body></html>"
 
-    with patch("flask_app.services.nutch.requests.get", return_value=mock_resp) as mock_get:
+    with patch("flask_app.services.crawler.requests.get", return_value=mock_resp) as mock_get:
         _fetch_page_text("http://external.lab/page", tls_verify=True)
 
     call_kwargs = mock_get.call_args.kwargs
     assert call_kwargs.get("verify") is True
 
 
-def test_nutch_crawl_propagates_tls_verify_to_discovery(app):
+def test_http_crawl_propagates_tls_verify_to_discovery(app):
     """
-    Input: CrawlerTarget with tls_verify=False processed by _nutch_crawl
+    Input: CrawlerTarget with tls_verify=False processed by _http_crawl
     Output: iter_discovered_pages is called with tls_verify=False
     Details:
         Verifies that the per-target tls_verify flag flows from the
@@ -124,7 +124,7 @@ def test_nutch_crawl_propagates_tls_verify_to_discovery(app):
         single fetch (and its tls_verify) lives in iter_discovered_pages.
     """
     from flask_app.models.crawler_target import CrawlerTarget
-    from celery_worker.tasks.crawl import _nutch_crawl
+    from celery_worker.tasks.harvest import _http_crawl
 
     target = CrawlerTarget(
         nickname="tls-bypass-svc",
@@ -137,14 +137,14 @@ def test_nutch_crawl_propagates_tls_verify_to_discovery(app):
     )
 
     def fake_pages(*_args, **_kwargs):
-        yield ("https://internal.lab/page", "Page Title", "page text")
+        yield ("https://internal.lab/page", "Page Title", "page text", [])
         return []
 
-    with patch("celery_worker.tasks.crawl.iter_discovered_pages",
+    with patch("celery_worker.tasks.harvest.iter_discovered_pages",
                side_effect=fake_pages) as discover_mock, \
-         patch("celery_worker.tasks.crawl.index_document"), \
-         patch("celery_worker.tasks.crawl.delete_stale"):
-        _nutch_crawl(target)
+         patch("flask_app.services.opensearch.index_document"), \
+         patch("flask_app.services.opensearch.delete_stale"):
+        _http_crawl(target)
 
     discover_mock.assert_called_once()
     call = discover_mock.call_args
@@ -174,7 +174,7 @@ def test_tls_warning_banner_shown_when_target_has_verify_false(app, admin_client
 
     with patch("flask_app.routes.admin.health._check_services",
                return_value={s: {"status": "up", "latency_ms": 1, "message": None}
-                             for s in ("opensearch", "nutch", "llm_api", "redis", "mariadb")}), \
+                             for s in ("opensearch", "crawler", "llm_api", "redis", "mariadb")}), \
          patch("flask_app.services.opensearch.get_client") as mock_os:
         mock_os.return_value.search.return_value = {
             "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},
@@ -205,7 +205,7 @@ def test_tls_warning_banner_absent_when_all_targets_verify(app, admin_client):
 
     with patch("flask_app.routes.admin.health._check_services",
                return_value={s: {"status": "up", "latency_ms": 1, "message": None}
-                             for s in ("opensearch", "nutch", "llm_api", "redis", "mariadb")}), \
+                             for s in ("opensearch", "crawler", "llm_api", "redis", "mariadb")}), \
          patch("flask_app.services.opensearch.get_client") as mock_os:
         mock_os.return_value.search.return_value = {
             "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []},

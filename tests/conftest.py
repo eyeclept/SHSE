@@ -39,6 +39,67 @@ _TEST_USER_PW = "Playwright#User1"
 
 
 # Functions
+@pytest.fixture
+def sqlite_app():
+    """
+    Input: None
+    Output: Flask test app backed by in-memory SQLite
+    Details:
+        Imports every model so create_all() registers each table.
+    """
+    from flask import Flask
+    from flask_app import db
+    from flask_app.models.user import User                     # noqa: F401
+    from flask_app.models.search_history import SearchHistory  # noqa: F401
+    from flask_app.models.crawler_target import CrawlerTarget  # noqa: F401
+    from flask_app.models.crawl_job import CrawlJob            # noqa: F401
+    from flask_app.models.system_setting import SystemSetting   # noqa: F401
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    app = Flask(
+        "test_sqlite",
+        template_folder=os.path.join(root, "flask_app", "templates"),
+        static_folder=os.path.join(root, "flask_app", "static"),
+    )
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+    app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+    app.config["TESTING"] = True
+    app.config["SECRET_KEY"] = "test"
+    db.init_app(app)
+    with app.app_context():
+        db.create_all()
+        yield app
+
+
+@pytest.fixture
+def db_session(sqlite_app):
+    """
+    Input: sqlite_app fixture
+    Output: SQLAlchemy session on in-memory SQLite
+    """
+    from flask_app import db
+
+    with sqlite_app.app_context():
+        yield db.session
+
+
+@pytest.fixture
+def service_target(db_session):
+    """
+    Input: db_session fixture
+    Output: persisted CrawlerTarget of type service
+    """
+    from flask_app.models.crawler_target import CrawlerTarget
+
+    target = CrawlerTarget(
+        nickname="testsvc", target_type="service", url="svc.lab", port=80,
+        route="/", service="http", tls_verify=True,
+    )
+    db_session.add(target)
+    db_session.commit()
+    return target
+
+
 def _server_up():
     """
     Input: None

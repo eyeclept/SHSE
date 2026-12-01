@@ -5,8 +5,8 @@
 
   Route contract:
     GET  /admin/index                  → render this
-    POST /admin/index/reindex_all      → enqueue full reindex Celery task
-    POST /admin/index/vectorize_all    → enqueue full vectorize Celery task
+    POST /admin/index/reindex_all      → enqueue full reindex Huey task
+    POST /admin/index/vectorize_all    → enqueue full vectorize Huey task
     POST /admin/index/drop             → DESTRUCTIVE: drop+recreate index;
                                           requires confirm_text == 'DROP'
 

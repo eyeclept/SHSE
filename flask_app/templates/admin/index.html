@@ -12,7 +12,7 @@
   Context:
     health   = dict of { service: { status: 'up'|'down'|'degraded',
                                      latency_ms: int, message: str|None } }
-               keys: 'opensearch', 'nutch', 'llm_api', 'redis', 'mariadb'
+               keys: 'opensearch', 'llm_api', 'redis', 'mariadb'
     stats    = dict { docs, services, last_crawl, queue_depth,
                        indexed_24h, vector_coverage_pct }
     activity = list of { kind, label, when, status } recent admin events
@@ -77,6 +77,53 @@
     </div>
   </div>
   {% endif %}
+
+  {# ── LLM models: last observed run, never a live poll ──────────── #}
+  <section style="margin-bottom:24px;">
+    <div style="display:flex; align-items:flex-end; margin-bottom:10px;">
+      <h2 style="margin:0; font-size:13px; font-weight:600;
+                 color:var(--shse-text-muted); text-transform:uppercase;
+                 letter-spacing:0.06em;">LLM models</h2>
+      <div style="flex:1;"></div>
+      <span style="font-size:11px; color:var(--shse-text-faint);">last observed run</span>
+    </div>
+    <div class="shse-card" style="padding:14px 16px;">
+      {% set _kinds = [('chat', 'Chat (lfm3-1.7b)'),
+                       ('embedding', 'Embedding (qwen3-vl-embedding)'),
+                       ('vision', 'Vision (lfm3-vl)')] %}
+      <table style="width:100%; border-collapse:collapse; font-size:13px;">
+        <tbody>
+        {% for key, label in _kinds %}
+          {% set m = llm_models.get(key) %}
+          <tr>
+            <td style="padding:5px 0; color:var(--shse-text-muted);">{{ label }}</td>
+            <td style="padding:5px 0; text-align:right;">
+              {% if m %}
+                <span class="shse-pill" style="font-size:11px;
+                      {% if m.ok %}background:var(--shse-success-soft); color:var(--shse-success);{% else %}background:var(--shse-warning-soft); color:var(--shse-warning);{% endif %}">
+                  {{ 'ok' if m.ok else 'failed' }}
+                </span>
+                <span style="color:var(--shse-text-faint); font-size:11px; margin-left:8px;">
+                  {{ m.at }} · {{ m.detail }}
+                </span>
+              {% else %}
+                <span style="color:var(--shse-text-faint); font-size:11px;">no run recorded</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% set c = llm_models.get('concurrency') %}
+      <p style="margin:12px 0 0; font-size:11px; color:var(--shse-text-faint);">
+        {% if c %}
+          Last multi-model run used {{ c.kinds|join(' + ') }} ({{ 'together' if c.overlap else 'one at a time' }}) at {{ c.at }}.
+        {% else %}
+          No multi-model run recorded yet.
+        {% endif %}
+      </p>
+    </div>
+  </section>
 
   {# ── Health grid (HTMX poll target) ─────────────────────────────── #}
   <section style="margin-bottom:24px;">

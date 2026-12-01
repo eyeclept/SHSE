@@ -30,10 +30,20 @@
     {% endif %}
   </div>
 
+  {% if r.content_type.startswith("image/") %}
+  <a href="{{ r.page_url or r.url }}" rel="noopener">
+    <img src="{{ r.url }}" alt="{{ r.title }}" loading="lazy" style="max-width:240px; max-height:180px; border-radius:6px; border:1px solid var(--shse-border); display:block; margin-bottom:6px;">
+  </a>
+  <a href="{{ r.page_url or r.url }}" rel="noopener"
+     style="font-size:18px; font-weight:500; display:block; margin-bottom:4px;">
+    {{ r.title }}
+  </a>
+  {% else %}
   <a href="{{ r.url }}" rel="noopener"
      style="font-size:18px; font-weight:500; display:block; margin-bottom:4px;">
     {{ r.title }}
   </a>
+  {% endif %}
 
   <p style="margin:0; font-size:14px; color:var(--shse-text-muted); line-height:1.55;">
     {{ r.snippet_html | safe }}

@@ -14,40 +14,50 @@ host = YOUR_SERVICES_HOST
 port = 9200
 user = admin
 
+[meilisearch]
+; Alternative search backend (config [search] backend = meilisearch).
+; Master key is a secret: set MEILI_MASTER_KEY in .env, never here.
+host = YOUR_SERVICES_HOST
+port = 7700
+
 [redis]
 host = YOUR_SERVICES_HOST
 port = 6379
 
-[nutch]
-host = YOUR_SERVICES_HOST
-port = 8081
-; default_depth — how many link-hops to follow from the seed URL when a target has no explicit depth set
-; max_depth     — upper bound enforced by the UI and crawl task (prevents runaway crawls)
+[crawler]
+; Same-host BFS limits. Frontier and visited URLs live in SQLite (db_path).
+; default_depth — hops from the seed when a target has no crawl_depth
+; max_depth     — UI/API upper bound. Target crawl_depth -1 means no hop cap.
 default_depth = 2
 max_depth     = 16
-; max_urls — BFS URL cap per crawl run. Raise for large sites (e.g. 50000 for full Wikipedia).
+; max_urls — pages fetched per run
 max_urls      = 500
+db_path       = data/crawler.sqlite
 
 [llm]
-; api_base — Ollama or compatible endpoint. Leave blank to disable LLM features.
-; Each model below must be pulled/available in the configured backend, or the
-; corresponding feature (summary / rewrite / translate) silently no-ops. These
-; defaults match the in-code fallbacks (flask_app/config.py).
-api_base        = http://YOUR_LLM_HOST:11434/v1
-embed_model     = nomic-embed-text
-gen_model       = granite4.1:8b
-rewrite_model   = granite4.1:3b
-translate_model = aya-expanse:8b
+; api_base — LiteLLM OpenAI-compatible root. Leave blank to disable LLM features.
+; Model names must match LiteLLM model_list aliases.
+api_base        = http://YOUR_LLM_HOST:4000/v1
+caption_model    = lfm3-vl:latest
+caption_enabled  = true
+embed_model     = qwen3-vl-embedding-2b
+gen_model       = lfm3-1.7b
+rewrite_model   = lfm3-1.7b
+translate_model = lfm3-1.7b
 query_rewrite   = false
-; Set to true to enable CPU embedding fallback (requires sentence-transformers)
+; CPU fallback uses nomic-embed-text-v1 (768-d). Leave false; index is 2048-d.
 cpu_fallback    = false
+; Card ranking judge on the same LiteLLM gateway. The client strips /v1 from
+; api_base and POSTs /v1/systemone. Cards still work with judge_enabled=false;
+; ties then use the default order.
+judge_model     = d1-mini
+judge_enabled   = false
 
-[laya]
-; Laya decision model on Ollama (model "laya"), reached through
-; GpuBroker-Proxy on the GPU host. Orders answer cards when more than one matches.
-; Cards still work with enabled=false; ties then use the default order.
-api_base = http://YOUR_LAYA_HOST:11434
-enabled  = false
+[search]
+; Index backend. Both "opensearch" (default) and "meilisearch" are
+; implemented; the backend's own settings live in [opensearch] or
+; [meilisearch].
+backend = opensearch
 
 [stardict]
 ; Path to StarDict dictionary files inside the container

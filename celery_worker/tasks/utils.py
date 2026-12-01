@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Shared helpers for Celery task modules.
+    Shared helpers for Huey task modules.
 """
 # Imports
 import logging
@@ -22,6 +22,19 @@ _app_lock = threading.Lock()
 
 
 # Functions
+def enqueue(task):
+    """
+    Input: task - a Huey TaskWrapper
+    Output: callable that enqueues the task and returns its Result
+    Details:
+        Call sites use the Celery-era name .delay. Huey enqueues by calling
+        the wrapper, so this adapter keeps .delay working.
+    """
+    def delay(*args, **kwargs):
+        return task(*args, **kwargs)
+    return delay
+
+
 def _build_app_context():
     """
     Input: None

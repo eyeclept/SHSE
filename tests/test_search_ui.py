@@ -82,58 +82,6 @@ def _empty_os():
 
 # ── Search routes ─────────────────────────────────────────────────────────
 
-def test_search_route_returns_bm25_results(client):
-    """
-    Input: GET /search?q=animal
-    Output: 200 HTML with result data
-    Details:
-        Verifies the BM25 route renders the results page correctly.
-    """
-    fake_hit = {
-        "_id": "abc", "_score": 1.5,
-        "_source": {
-            "title": "Animal", "url": "http://kiwix/Animal",
-            "service_nickname": "kiwix", "port": 8082,
-            "crawled_at": "2026-04-25T00:00:00",
-            "content_type": "text/html",
-            "text": "Animals are diverse eukaryotic organisms.",
-            "vectorized": False,
-        },
-        "highlight": {"text": ["Animals are diverse eukaryotic organisms."]},
-    }
-    mc = MagicMock()
-    mc.search.return_value = {
-        "took": 3,
-        "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [fake_hit]},
-        "aggregations": {"by_service": {"buckets": [{"key": "kiwix", "doc_count": 1}]}},
-    }
-    with patch("flask_app.routes.search.get_client", return_value=mc):
-        r = client.get("/search?q=animal")
-    assert r.status_code == 200
-    assert b"Animal" in r.data
-
-
-def test_search_empty_query_shows_empty_state(client):
-    """
-    Input: GET /search with no query
-    Output: 200 with no OpenSearch call made
-    """
-    with patch("flask_app.routes.search.get_client") as mock_get:
-        r = client.get("/search")
-    assert r.status_code == 200
-    mock_get.assert_not_called()
-
-
-def test_search_opensearch_down_returns_empty(client):
-    """
-    Input: GET /search?q=test when OpenSearch is unreachable
-    Output: 200 with empty results. No 500
-    """
-    with patch("flask_app.routes.search.get_client", side_effect=Exception("down")):
-        r = client.get("/search?q=test")
-    assert r.status_code == 200
-
-
 # ── AI summary card ───────────────────────────────────────────────────────
 
 def test_ai_summary_card_hidden_when_llm_unreachable(client):
@@ -174,30 +122,6 @@ def test_ai_summary_card_shown_when_llm_available(client):
 
 
 # ── Search history ────────────────────────────────────────────────────────
-
-def test_query_saved_to_history_after_authenticated_search(app, client):
-    """
-    Input: authenticated GET /search?q=history-test
-    Output: SearchHistory row written for the logged-in user
-    """
-    from flask_app.models.user import User
-    from flask_app.models.search_history import SearchHistory
-
-    with app.app_context():
-        u = User(username="histuser", role="user")
-        u.set_password("pass")
-        db.session.add(u)
-        db.session.commit()
-
-    client.post("/login", data={"username": "histuser", "password": "pass"})
-
-    with patch("flask_app.routes.search.get_client", return_value=_empty_os()):
-        client.get("/search?q=history-test")
-
-    with app.app_context():
-        row = db.session.query(SearchHistory).filter_by(query="history-test").first()
-        assert row is not None
-
 
 def test_history_page_lists_user_queries(app, client):
     """

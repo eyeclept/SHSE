@@ -72,13 +72,15 @@ cp config.ini.example config.ini
 
 2. Replace `YOUR_SERVICES_HOST`, `YOUR_LLM_HOST`, `YOUR_DOMAIN_OR_IP`, and `YOUR_SMTP_HOST`.
 
-Single-machine Compose sets hosts in `environment:` (`mariadb`, `redis`, `opensearch`, `nutch`). That file does not mount `config.ini`. Host-side `cli.py` still reads `config.ini` on the host. For host CLI, set those hosts to `localhost`.
+Single-machine Compose sets hosts in `environment:` (`mariadb`, `redis`, `opensearch`). That file does not mount `config.ini`. Host-side `cli.py` still reads `config.ini` on the host. For host CLI, set those hosts to `localhost`.
 
-Two-VM Compose mounts `config.ini` into Flask and Celery. Point every `[mariadb]`, `[opensearch]`, `[redis]`, `[nutch]`, and `[smtp]` host at the Services VM.
+Two-VM Compose mounts `config.ini` into Flask and the Huey consumer. Point every `[mariadb]`, `[opensearch]`, `[redis]`, and `[smtp]` host at the Services VM.
 
 `[llm] api_base` is an OpenAI-compatible root such as `http://HOST:11434/v1`. Leave it blank to disable LLM features.
 
-`[laya] enabled` defaults to `false`. Cards work without Laya. Laya only orders cards when two extractors match.
+`[llm] judge_enabled` defaults to `false`. Cards work without the judge. The judge only orders cards when two extractors match.
+
+`[search] backend` selects the index implementation. `opensearch` (default) and `meilisearch` are both implemented; Meilisearch reads `[meilisearch] host`/`port` and `MEILI_MASTER_KEY` from `.env`.
 
 `[ratelimit] login` default is `10 per minute`. Raise it only on a private test host.
 
@@ -149,7 +151,6 @@ Host `cli.py` needs `config.ini` with localhost hosts and the same `.env` secret
 | 9200 | OpenSearch HTTPS |
 | 127.0.0.1:3306 | MariaDB |
 | 127.0.0.1:6379 | Redis |
-| 8081 | Nutch REST (health probe only) |
 
 MariaDB and Redis bind to loopback on this file. Redis may run with a blank password here.
 
@@ -161,7 +162,7 @@ Data lives in `./data/` bind mounts. `docker compose down -v` does not delete th
 bash rebuild.sh
 ```
 
-That rebuilds Flask, the worker, and beat. It then reloads Nginx.
+That rebuilds Flask and the Huey consumer. It then reloads Nginx.
 
 ## 5. First crawl
 
@@ -183,13 +184,13 @@ You can also paste YAML on Admin -> Config. An upload replaces every target row.
 
 Or use Admin -> Targets.
 
-4. After you change schedules, restart beat.
+4. Schedules load at consumer start. After you change schedules, restart the Huey consumer.
 
 ```bash
-docker compose restart celery_beat
+docker compose restart huey
 ```
 
-Beat reads the schedule at start. redbeat stores it in Redis.
+The consumer reads the schedule from the CrawlerTarget rows at startup. It builds one Huey periodic task per scheduled target.
 
 ## 6. Crawler YAML
 
@@ -228,24 +229,25 @@ Default `crawl_depth` is 2. `0` is the seed page only.
 
 ### LLM
 
-Set `[llm] api_base` in `config.ini`. Single-machine Compose already sets `LLM_API_BASE=http://host.docker.internal:11434/v1`.
+Set `[llm] api_base` in `config.ini`. Single-machine Compose already sets `LLM_API_BASE=http://host.docker.internal:4000/v1`.
 
-Pull the models you named. Defaults in `config.ini.example`:
+Set `LLM_API_KEY` in `.env` to a LiteLLM virtual key.
 
-- embed: `nomic-embed-text`
-- summary: `granite4.1:8b`
-- rewrite: `granite4.1:3b`
-- translate: `aya-expanse:8b`
+Defaults in `config.ini.example`:
+
+- embed: `qwen3-vl-embedding-2b` (2048-d; wipe and recrawl the index after this swap)
+- summary: `lfm3-1.7b`
+- rewrite: `lfm3-1.7b`
+- translate: `lfm3-1.7b`
+- judge (card rank): `d1-mini` via `[llm] judge_model`; the client strips `/v1` from `[llm] api_base`
 
 Set `query_rewrite = true` to enable the rewriter.
 
-CPU embedding fallback:
+CPU embedding fallback uses nomic-embed-text-v1 at 768-d. Do not enable it while the index is 2048-d.
 
 ```bash
 .venv/bin/pip install -r requirements-cpu-fallback.txt
 ```
-
-Then set `cpu_fallback = true` in `[llm]`. The default Docker image does not include that extra package.
 
 ### SSO
 
@@ -264,22 +266,16 @@ Set `[smtp] host` in `config.ini`. Leave it blank to hide "Forgot password". Mai
 
 Place StarDict 2.4.2 trees under `dicts/`. The Flask container mounts `./dicts` at `/app/dicts`. Set `[stardict] dict_path` if you change that path.
 
-### MCP server
+### Search MCP (retired process)
 
-The MCP service is behind the `mcp` profile. It is not started by a normal `up`.
+The HTTP MCP server on port 8765 is retired. Optional agent instructions live
+in `skills/shse-search/SKILL.md`. Copy that directory into an agent skills
+folder if you want it loaded. This repo does not install it into omp.
 
-```bash
-docker compose --profile mcp up -d
-curl http://localhost:8765/health
-```
+The `mcp_server` service stays in the compose files behind the opt-in `mcp`
+profile so the image definition is not lost. It is not started by a normal
+`up` and should stay stopped. Do not run `docker compose --profile mcp up`.
 
-Tool: `search_lab`. Transport: `http://localhost:8765/mcp`. BM25 only.
-
-```bash
-claude mcp add --transport http shse http://localhost:8765/mcp
-```
-
-On two-VM Compose, start it the same way against `docker-compose.app.yml`.
 
 ### Kiwix test target
 
@@ -291,15 +287,15 @@ Kiwix serves `wikipedia_en_100_nopic_2026-04.zim` at `http://localhost:8082`. Ad
 
 A separate `docker-compose.kiwix.yml` exists for a dedicated Kiwix VM.
 
-### Laya
+### Card ranking (d1-mini)
 
-Laya is the `laya` model in Ollama. The app reaches it through GpuBroker-Proxy on port 11434.
+The judge model is `d1-mini` on LiteLLM.
 
-1. Pull `laya:latest` into Ollama on the GPU host.
-2. From the App VM, run `curl http://GPU_HOST:11434/health`. The body must include `"status": "ok"`.
-3. Set `[laya] api_base` to `http://GPU_HOST:11434` and set `enabled = true`.
+1. Set `LLM_API_KEY` in `.env`.
+2. From the App VM, run `curl -H "Authorization: Bearer $LLM_API_KEY" http://GPU_HOST:4000/v1/models`.
+3. Point `[llm] api_base` at `http://GPU_HOST:4000/v1` and set `judge_enabled = true`.
 
-The client sends `POST /v1/systemone` with `"model": "laya"`. GpuBroker-Proxy admits that request. Cards still work if Laya is down. The dispatcher then uses the default card order.
+The client sends `POST /v1/systemone` with `"model": "d1-mini"`. Cards still work if the judge is down. The dispatcher then uses the default card order.
 
 
 ## 8. Two-VM stack
@@ -308,8 +304,8 @@ These files exist in this working tree. Git ignores them. A public clone may omi
 
 | File | VM | Containers |
 |---|---|---|
-| `docker-compose.app.yml` | App | Flask, Celery worker, Celery beat, Nginx, optional MCP |
-| `docker-compose.services.yml` | Services | OpenSearch, MariaDB, Redis, Nutch, Mailpit |
+| `docker-compose.app.yml` | App | Flask, Huey consumer, Nginx. MCP service kept behind an off-by-default profile |
+| `docker-compose.services.yml` | Services | OpenSearch, MariaDB, Redis, Mailpit |
 
 On the Services VM:
 
@@ -335,7 +331,7 @@ docker compose -f docker-compose.app.yml up -d
 
 App Nginx publishes 80 and 443 on that file. Flask is bound to `127.0.0.1:5000`.
 
-`Assist/deploy.sh` rsyncs this tree to the App VM and rebuilds Flask, worker, and beat. It never overwrites the remote `.env`.
+`Assist/deploy.sh` rsyncs this tree to the App VM and rebuilds Flask and the Huey consumer. It never overwrites the remote `.env`.
 
 Do not put live VM addresses in a public copy of this file.
 
@@ -436,7 +432,7 @@ Wipe bind-mount data:
 
 ```bash
 docker compose down
-rm -rf data/opensearch data/mariadb data/nutch
+rm -rf data/opensearch data/mariadb
 ```
 
 There is no `reset.sh` in this tree.
@@ -448,24 +444,24 @@ There is no `reset.sh` in this tree.
 | OpenSearch | `opensearchproject/opensearch:latest` |
 | MariaDB | `mariadb:11` |
 | Redis | `redis:7-alpine` |
-| Nutch | `apache/nutch` pinned by digest. Do not change it to `:latest`. |
 | Nginx | `nginx:1.27-alpine` |
-| Flask / MCP | `Dockerfile.flask` (Python 3.11) |
-| Celery | `Dockerfile.celery` |
+| Flask | `Dockerfile.flask` (Python 3.11) |
+| Huey | `Dockerfile.huey` |
 | Mailpit | `axllent/mailpit:latest` (services compose) |
 | Kiwix | `ghcr.io/kiwix/kiwix-serve:latest` |
 
-Nutch `:latest` after 2026-05-03 dropped the REST module. Keep the digest pin.
+The Apache Nutch container is retired. Crawling runs in-process through
+`flask_app/services/crawler.py`, so no JVM or REST server is part of the stack.
 
 OpenSearch and Mailpit still use `:latest`. Pin them after you record the running version.
 
-On `docker-compose.yml`, Flask and Celery wait for `service_started`, not `service_healthy`. The stack can come up while OpenSearch is still starting. Search returns empty until the index is up.
+On `docker-compose.yml`, Flask and the Huey consumer wait for `service_started`, not `service_healthy`. The stack can come up while OpenSearch is still starting. Search returns empty until the index is up.
 
 On `docker-compose.app.yml`, Flask health is `GET /api/healthz`. The all-in-one file still probes `/`.
 
 ## 14. Logs
 
-Flask writes `logs/flask.log`. Celery writes `logs/celery.log`. Both rotate at 5 MiB, 3 backups.
+Flask writes `logs/flask.log`. The Huey consumer writes `logs/huey.log`. Both rotate at 5 MiB, 3 backups.
 
 `create_app()` creates `logs/` if it is missing. Set `SHSE_LOG_DIR` when the default path is not writable.
 

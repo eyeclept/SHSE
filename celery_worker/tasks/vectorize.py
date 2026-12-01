@@ -9,18 +9,24 @@ Description:
     index time.
 """
 # Imports
+import time
 from datetime import datetime
 
 import tiktoken
-from celery.utils.log import get_task_logger
-from celery_worker.app import celery
-from celery_worker.tasks.utils import _build_app_context
+import logging
+from celery_worker.app import huey
+from celery_worker.tasks.utils import _build_app_context, enqueue
 
 # Globals
 _INDEX_NAME = "shse_pages"
 _enc = tiktoken.get_encoding("cl100k_base")
 _SAFE_EMBED_TOKENS = 1600
-logger = get_task_logger(__name__)
+# Wall-clock cap per vectorize run. One Huey consumer also runs crawls, so a
+# slow LLM gateway must not hold the worker for minutes. Leftover documents
+# are picked up by the next crawl's vectorize pass.
+_RUN_BUDGET_S = 120
+_MAX_CONSECUTIVE_EMPTY_PAGES = 3
+logger = logging.getLogger(__name__)
 
 
 def _exceeds_safe_tokens(text):
@@ -145,19 +151,28 @@ def _vectorize_pending_impl(os_client=None, llm_session=None, page_size=100):
         Docs where get_embedding() returns None are left unchanged (LLM API down).
         Callers use the tuple to distinguish success / partial / deferred outcomes.
     """
-    from flask_app.services.opensearch import get_unvectorized, get_client
+    from flask_app.services.index_backend import get_backend
 
-    client = os_client or get_client()
+    backend = get_backend()
+    client = os_client or backend.get_client()
 
     # Stream pages and process immediately - search_after cursor means updating
     # a doc never shifts the offsets of unseen docs, so two-phase collection
     # is no longer needed and we avoid loading the full pending set into RAM.
     attempted_count = 0
     vectorized_count = 0
+    empty_pages = 0
     search_after = None
+    deadline = time.monotonic() + _RUN_BUDGET_S
 
     while True:
-        hits = get_unvectorized(search_after=search_after, page_size=page_size, client=client)
+        if time.monotonic() > deadline:
+            logger.info(
+                "vectorize: run budget reached after %d document(s); "
+                "the next pass continues", attempted_count,
+            )
+            break
+        hits = backend.get_unvectorized(search_after=search_after, page_size=page_size, client=client)
         if not hits:
             break
         search_after = hits[-1]["sort"]
@@ -168,23 +183,29 @@ def _vectorize_pending_impl(os_client=None, llm_session=None, page_size=100):
         # round-trip per document.
         attempted_count += len(hits)
         embeddings = _embed_page(hits, llm_session)
+        pending = {hid: vec for hid, vec in embeddings.items() if vec is not None}
+        if not pending:
+            empty_pages += 1
+            if empty_pages >= _MAX_CONSECUTIVE_EMPTY_PAGES:
+                logger.warning(
+                    "vectorize: stopping after %d pages with no embeddings; "
+                    "the model is likely unavailable", empty_pages)
+                break
+            continue
+        empty_pages = 0
+        apply = getattr(backend, "apply_embeddings", None)
+        if apply is not None:
+            vectorized_count += apply(pending, client=client)
+            continue
 
         bulk_body = []
-        for hit in hits:
-            doc_id = hit["_id"]
-            embedding = embeddings.get(doc_id)
-            if embedding is None:
-                continue
+        for doc_id, embedding in pending.items():
             bulk_body.append({"update": {"_index": _INDEX_NAME, "_id": doc_id}})
             bulk_body.append({"doc": {"embedding": embedding, "vectorized": True}})
-
-        if not bulk_body:
-            continue
 
         resp = client.bulk(body=bulk_body)
         items = resp.get("items", [])
         if resp.get("errors"):
-            # Count only the successful updates; log the rest.
             for item in items:
                 status = item.get("update", {}).get("status", 0)
                 if 200 <= status < 300:
@@ -196,33 +217,28 @@ def _vectorize_pending_impl(os_client=None, llm_session=None, page_size=100):
                         item.get("update", {}).get("error"),
                     )
         else:
-            # No item-level errors: every update action in this page succeeded.
             vectorized_count += len(bulk_body) // 2
 
+    from flask_app.services import llm_status
+    llm_status.record("embedding", vectorized_count > 0,
+                      f"{vectorized_count}/{attempted_count} documents vectorized")
+    llm_status.record_concurrency(["embedding"], False,
+                                  "vectorize pass uses the embedding model only")
     return vectorized_count, attempted_count
 
 
-@celery.task(autoretry_for=(Exception,), max_retries=3, default_retry_delay=30)
-def vectorize_pending(_os_client=None, _llm_session=None, _page_size=100, _db_session=None):
+@huey.task(retries=3, retry_delay=30)
+def _vectorize_pending_task(os_client=None, llm_session=None, page_size=100):
     """
     Input:
-        _os_client   - injectable OpenSearch client (tests only)
-        _llm_session - injectable requests.Session for LLM API (tests only)
-        _page_size   - injectable page size (tests only)
-        _db_session  - injectable SQLAlchemy session (tests only; skips CrawlJob tracking)
-    Output:
-        int - number of documents successfully vectorized
+        os_client    - injectable OpenSearch client (tests only)
+        llm_session  - injectable requests.Session for LLM API (tests only)
+        page_size    - injectable page size (tests only)
+    Output: int - number of documents successfully vectorized
     Details:
-        Runs _vectorize_pending_impl. When _db_session is set (tests), skips
-        CrawlJob tracking. Otherwise writes a CrawlJob(kind='vectorize') row
-        after work, unless attempted_count is 0 (no pending docs, no row).
+        Opens the Flask app context and runs the vectorize work plus CrawlJob
+        tracking on the consumer.
     """
-    if _db_session is not None:
-        vectorized, attempted = _vectorize_pending_impl(
-            os_client=_os_client, llm_session=_llm_session, page_size=_page_size,
-        )
-        return vectorized
-
     from flask_app.models.crawl_job import CrawlJob
 
     app, _db = _build_app_context()
@@ -234,7 +250,7 @@ def vectorize_pending(_os_client=None, _llm_session=None, _page_size=100, _db_se
         started = datetime.utcnow()
         try:
             vectorized, attempted = _vectorize_pending_impl(
-                os_client=_os_client, llm_session=_llm_session, page_size=_page_size,
+                os_client=os_client, llm_session=llm_session, page_size=page_size,
             )
         except Exception as exc:
             # Failures are always recorded so they surface in the jobs list.
@@ -262,6 +278,32 @@ def vectorize_pending(_os_client=None, _llm_session=None, _page_size=100, _db_se
         _db.session.commit()
         logger.info("CrawlJob %s %s — %s", job.id, job.status, job.message)
         return vectorized
+
+
+def vectorize_pending(_os_client=None, _llm_session=None, _page_size=100, _db_session=None):
+    """
+    Input:
+        _os_client   - injectable OpenSearch client (tests only)
+        _llm_session - injectable requests.Session for LLM API (tests only)
+        _page_size   - injectable page size (tests only)
+        _db_session  - injectable SQLAlchemy session (tests only; skips CrawlJob tracking)
+    Output: int - number of documents successfully vectorized
+    Details:
+        Runs _vectorize_pending_impl. When _db_session is set (tests), runs
+        in-process and skips CrawlJob tracking. Otherwise enqueues via Huey;
+        the consumer writes a CrawlJob(kind='vectorize') row
+        after work, unless attempted_count is 0 (no pending docs, no row).
+        delay = enqueue(task) keeps vectorize_pending.delay() still enqueues.
+    """
+    if _db_session is not None:
+        vectorized, attempted = _vectorize_pending_impl(
+            os_client=_os_client, llm_session=_llm_session, page_size=_page_size,
+        )
+        return vectorized
+    return _vectorize_pending_task(_os_client, _llm_session, _page_size)
+
+
+vectorize_pending.delay = enqueue(_vectorize_pending_task)
 
 
 if __name__ == "__main__":

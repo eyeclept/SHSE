@@ -13,7 +13,7 @@ This working copy has no `git remote`. The public GitHub clone is a separate tre
 Core loop:
 
 - Flask search UI and JSON API
-- Celery worker and beat, Redis broker, redbeat schedules
+- Huey consumer (one process, `-w 1`), Redis broker, periodic-task schedules
 - MariaDB users, history, targets, jobs, settings, API tokens
 - OpenSearch index `shse_pages` with BM25, chunk upsert, deferred vectors
 - Same-host BFS crawl, OAI-PMH, feeds, api-push adapters
@@ -32,7 +32,7 @@ Core loop:
 - Boot guards for weak `SECRET_KEY` and passwordless non-loopback Redis
 - Host admin CLI (`cli.py`) and remote API CLI (`shse_cli`)
 - Optional MCP `search_lab` on compose profile `mcp`
-- Laya client and `[laya]` config. Laya is the Ollama model `laya` through GpuBroker-Proxy on port 11434
+- Card-ranking judge client and `[llm] judge_*` config. The judge is `d1-mini` on the LiteLLM gateway (`POST /v1/systemone`)
 - Two-VM compose files and systemd unit files
 - Large pytest suite under `tests/`
 
@@ -40,7 +40,7 @@ A 2026-05-16 security review listed 20 open findings. Epic 20b implemented the h
 
 `requirements.txt` now has Flask 3.1.3+, authlib 1.6.11+, PyMySQL 1.1.1+, Werkzeug 3.1.6+, requests 2.33.0+.
 
-Answer cards use deterministic extractors (`card_extractors.py`). Laya orders cards when two extractors match. The Needle client, its config, and its container are gone. On a query set written without access to the extractor code, the first extractor draft routed 141/157 queries correctly with 0 false positives on 67 negatives. After phrasing fixes it routes 154/157. The old regex detectors scored 92/157 with 13 false positives.
+Answer cards use deterministic extractors (`card_extractors.py`). The judge model orders cards when two extractors match. The Needle client, its config, and its container are gone. On a query set written without access to the extractor code, the first extractor draft routed 141/157 queries correctly with 0 false positives on 67 negatives. After phrasing fixes it routes 154/157. The old regex detectors scored 92/157 with 13 false positives.
 
 Efficiency work in epics 36.4 through 36.11 landed. That includes MCP off-loop OpenSearch, calculator dispatch, a shared Flask singleton, crawl_jobs indexes, batched embeddings, and concurrent BM25 plus semantic search.
 
@@ -64,14 +64,14 @@ Open items in `Assist/TODO.md` and `Assist/TODO_Sec38.md`. None of these is comp
 ### Ops
 
 - **OP-003.** Set `REDIS_PASSWORD` on both VMs for the LAN Redis bind. The boot guard is in code. The operator action is still open.
-- **OP-004.** Pin OpenSearch and Mailpit away from `:latest`. Add a beat liveness probe. Worker has `inspect ping` on the app compose file. Beat does not.
+- **OP-004.** Pin OpenSearch and Mailpit away from `:latest`. The Huey consumer exposes no HTTP probe; its liveness shows in the admin health grid via the Redis storage ping.
 - **OP-005.** Documented as "migrations not in compose". `Dockerfile.flask` already runs `flask db upgrade` in `CMD`. Revisit the ticket before doing more work.
 
 ### Epics not started or unfinished
 
 - **32.** HashiCorp Vault for secrets. All steps unchecked. `.env` is still the secret source.
 - **37.** Functional-set security audit (`Assist/TODO_Sec37.md`). All 11 sets unchecked.
-- **38.** Closed. Needle replaced by deterministic extractors plus Laya tie-break.
+- **38.** Closed. Needle replaced by deterministic extractors plus a judge tie-break.
 - **39.** Not written yet.
 
 `feature_list.json` still claims `reset_sh` passes. There is no `reset.sh` in the tree. Wipe is `docker compose down` plus delete `./data/*`.

@@ -92,6 +92,26 @@ def test_ha_adapter_shape():
     assert result["source"] == "Home Assistant"
 
 
+def test_ha_adapter_converts_imperial_units():
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "state": "cloudy",
+        "attributes": {
+            "temperature": 72.5,
+            "temperature_unit": "°F",
+            "humidity": 61,
+            "wind_speed": 10.0,
+            "wind_speed_unit": "mph",
+        },
+    }
+    with patch("flask_app.services.weather_cards._requests.get", return_value=mock_resp):
+        result = _fetch_ha(_HA_CONFIG)
+    assert result["temp_c"] == 22.5
+    assert result["wind_kph"] == 16.1
+    assert result["humidity"] == 61
+
+
 def test_ha_adapter_non_200_raises():
     mock_resp = MagicMock()
     mock_resp.status_code = 401

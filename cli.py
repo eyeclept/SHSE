@@ -8,8 +8,8 @@ Description:
     index operations, crawler config, and job status.
 
     Requires the Docker stack (MariaDB, Redis, OpenSearch) to be running.
-    Celery tasks are dispatched asynchronously; the CLI prints the task ID
-    and returns immediately. The Celery worker processes the task in the background.
+    Huey tasks are dispatched asynchronously; the CLI prints the task ID
+    and returns immediately. The Huey consumer processes the task in the background.
 
 Usage:
     python cli.py <command> [args]
@@ -76,9 +76,9 @@ def cmd_stats(_args):
         Queries OpenSearch for document count, service count, and last crawl time.
     """
     _load_env()
-    from flask_app.services.opensearch import get_client
+    from flask_app.services.index_backend import get_backend
     try:
-        client = get_client()
+        client = get_backend().get_client()
         count = client.count(index="shse_pages").get("count", 0)
         agg = client.search(index="shse_pages", body={
             "size": 0,
@@ -169,16 +169,16 @@ def cmd_upload_config(args):
 def cmd_crawl(args):
     """
     Input: args.nickname - target nickname to crawl
-    Output: prints dispatched Celery task ID
+    Output: prints dispatched Huey task ID
     Details:
         Looks up the target in MariaDB and dispatches crawl_target.delay().
-        The Celery worker processes the task asynchronously.
+        The Huey consumer processes the task asynchronously.
     """
     _load_env()
     app, db = _get_app()
     with app.app_context():
         target = _lookup_target(db.session, args.nickname)
-        from celery_worker.tasks.crawl import crawl_target
+        from celery_worker.tasks.harvest import crawl_target
         try:
             result = crawl_target.delay(target.id)
             print(f"dispatched crawl for '{args.nickname}' (target {target.id})")
@@ -189,10 +189,34 @@ def cmd_crawl(args):
             sys.exit(1)
 
 
+def cmd_crawl_deep(args):
+    """
+    Input: args.nickname - target nickname
+    Output: prints dispatched Huey task ID
+    Details:
+        Dispatches a whole-site walk. Depth, page count, and frontier size are
+        unbounded; a URL already present in the frontier is never fetched
+        again, so link cycles terminate.
+    """
+    _load_env()
+    app, db = _get_app()
+    with app.app_context():
+        target = _lookup_target(db.session, args.nickname)
+        from celery_worker.tasks.harvest import crawl_all_links
+        try:
+            result = crawl_all_links.delay(target.id)
+            print(f"dispatched deep crawl for '{args.nickname}' (target {target.id})")
+            print(f"task id: {result.id}")
+        except Exception as exc:
+            logger.warning("Task dispatch failed — Redis unreachable: %s", exc, exc_info=True)
+            print("error: task queue unavailable — is Redis running?", file=sys.stderr)
+            sys.exit(1)
+
+
 def cmd_crawl_incremental(args):
     """
     Input: args.nickname - target nickname to crawl incrementally
-    Output: prints dispatched Celery task ID
+    Output: prints dispatched Huey task ID
     Details:
         Looks up the target and dispatches crawl_incremental.delay(). Resumes
         BFS discovery from the target's saved frontier (new pages only) rather
@@ -204,7 +228,7 @@ def cmd_crawl_incremental(args):
     app, db = _get_app()
     with app.app_context():
         target = _lookup_target(db.session, args.nickname)
-        from celery_worker.tasks.crawl import crawl_incremental
+        from celery_worker.tasks.harvest import crawl_incremental
         try:
             result = crawl_incremental.delay(target.id)
             print(f"dispatched incremental crawl for '{args.nickname}' (target {target.id})")
@@ -218,12 +242,12 @@ def cmd_crawl_incremental(args):
 def cmd_crawl_all(_args):
     """
     Input: parsed args (unused)
-    Output: prints dispatched Celery task ID
+    Output: prints dispatched Huey task ID
     Details:
         Dispatches crawl_all.delay() which fans out to one task per target.
     """
     _load_env()
-    from celery_worker.tasks.crawl import crawl_all
+    from celery_worker.tasks.harvest import crawl_all
     try:
         result = crawl_all.delay()
         print(f"dispatched crawl-all")
@@ -237,7 +261,7 @@ def cmd_crawl_all(_args):
 def cmd_reindex(args):
     """
     Input: args.nickname. Target nickname to reindex
-    Output: prints dispatched Celery task ID
+    Output: prints dispatched Huey task ID
     Details:
         Looks up the target and dispatches reindex_target.delay().
         That task runs a fresh crawl. It does not wipe the index first.
@@ -261,7 +285,7 @@ def cmd_reindex(args):
 def cmd_reindex_all(args):
     """
     Input: args.yes. Skip confirmation prompt
-    Output: prints dispatched Celery task ID
+    Output: prints dispatched Huey task ID
     Details:
         Dispatches reindex_all.delay(). That task fans out one crawl per target.
         It does not wipe the index first. Prompts for confirmation unless --yes
@@ -287,7 +311,7 @@ def cmd_reindex_all(args):
 def cmd_vectorize(_args):
     """
     Input: parsed args (unused)
-    Output: prints dispatched Celery task ID
+    Output: prints dispatched Huey task ID
     Details:
         Dispatches vectorize_pending.delay() to backfill embeddings for all
         documents where vectorized=false.
@@ -313,9 +337,9 @@ def cmd_create_index(_args):
         No-op if the index already exists.
     """
     _load_env()
-    from flask_app.services.opensearch import create_index
+    from flask_app.services.index_backend import get_backend
     try:
-        resp = create_index()
+        resp = get_backend().create_index()
         if resp.get("already_exists"):
             print("index already exists — no changes made")
         else:
@@ -339,9 +363,9 @@ def cmd_wipe_index(args):
         if answer.strip().lower() != "y":
             print("aborted")
             return
-    from flask_app.services.opensearch import wipe_index
+    from flask_app.services.index_backend import get_backend
     try:
-        resp = wipe_index()
+        resp = get_backend().wipe_index()
         print(f"deleted {resp.get('deleted', 0):,} documents")
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -603,6 +627,12 @@ def _build_parser():
 
     sub.add_parser("crawl-all", help="crawl all targets")
 
+    cd = sub.add_parser(
+        "crawl-deep",
+        help="walk every reachable URL on one target: no depth, URL, or frontier cap",
+    )
+    cd.add_argument("nickname", metavar="NICKNAME")
+
     ci = sub.add_parser(
         "crawl-incremental",
         help="resume BFS discovery from the saved frontier (new pages only, no stale removal)",
@@ -665,6 +695,7 @@ _DISPATCH = {
     "crawl":              cmd_crawl,
     "crawl-incremental":  cmd_crawl_incremental,
     "crawl-all":      cmd_crawl_all,
+    "crawl-deep":     cmd_crawl_deep,
     "reindex":        cmd_reindex,
     "reindex-all":    cmd_reindex_all,
     "vectorize":      cmd_vectorize,

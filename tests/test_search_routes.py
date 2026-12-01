@@ -12,6 +12,7 @@ Description:
     specifically.
 """
 # Imports
+import io
 import os
 from unittest.mock import MagicMock, patch
 
@@ -93,25 +94,6 @@ def _fake_os_search_response(hits=None, total=None, took=3, buckets=None):
 
 
 # ── home() ────────────────────────────────────────────────────────────────
-
-def test_home_returns_200(client):
-    """
-    Input: GET /
-    Output: 200 HTML response
-    Details:
-        home() renders home.html. OpenSearch is mocked to return empty stats.
-    """
-    mock_client = MagicMock()
-    mock_client.count.return_value = {"count": 0}
-    mock_client.search.side_effect = [
-        {"aggregations": {"services": {"value": 0}}},
-        {"hits": {"hits": []}},
-    ]
-    with patch("flask_app.routes.search.get_client", return_value=mock_client):
-        r = client.get("/")
-    assert r.status_code == 200
-    assert b"Search" in r.data
-
 
 def test_home_passes_stats_to_template(client):
     """
@@ -616,3 +598,227 @@ def test_vector_hits_in_context(app, client):
     results_contexts = [ctx for name, ctx in recorded if name == "results.html"]
     assert results_contexts, "results.html was not rendered"
     assert "vector_hits" in results_contexts[0]
+
+
+# ── reverse image / images tab ────────────────────────────────────────────
+
+_IMAGE_HIT = {
+    "_id": "img1",
+    "_score": 1.2,
+    "_source": {
+        "title": "cat",
+        "url": "http://x/cat.png",
+        "page_url": "http://x/page",
+        "service_nickname": "photos",
+        "port": 8080,
+        "crawled_at": "2026-04-25T00:00:00",
+        "content_type": "image/png",
+        "text": "a cat",
+        "vectorized": True,
+    },
+}
+
+
+def test_results_image_url_returns_image_hits(client):
+    """
+    Input: GET /search?image_url=http://x/a.png with embedding and vector mocks
+    Output: 200 HTML with an img tag and the parent page URL
+    Details:
+        Reverse-image search must call vector_search with content_type_prefix
+        image/ and must not run BM25.
+    """
+    with patch("flask_app.services.llm.get_image_embedding_from_url",
+               return_value=[0.1] * 2048), \
+         patch("flask_app.services.opensearch.vector_search",
+               return_value=[_IMAGE_HIT]) as vs, \
+         patch("flask_app.routes.search.get_client", return_value=MagicMock()), \
+         patch("flask_app.routes.search.execute_bm25") as bm25:
+        r = client.get("/search?image_url=http://x/a.png")
+
+    assert r.status_code == 200
+    assert b"<img" in r.data
+    assert b"http://x/page" in r.data
+    assert vs.call_args.kwargs["content_type_prefix"] == "image/"
+    bm25.assert_not_called()
+
+
+def test_results_image_url_embed_none_shows_error(client):
+    """
+    Input: GET /search?image_url=http://x/a.png with embedding None
+    Output: 200 HTML that shows the image error text
+    Details:
+        A failed embed must not call vector_search.
+    """
+    with patch("flask_app.services.llm.get_image_embedding_from_url",
+               return_value=None), \
+         patch("flask_app.services.opensearch.vector_search") as vs:
+        r = client.get("/search?image_url=http://x/a.png")
+
+    assert r.status_code == 200
+    assert b"Could not load or embed that image." in r.data
+    vs.assert_not_called()
+
+
+def test_results_image_upload_rejects_oversized(client):
+    """
+    Input: POST /search with an image larger than 5 MiB
+    Output: 413; vector_search is not called
+    Details:
+        Size is checked after the file is read and before embed.
+    """
+    payload = io.BytesIO(b"x" * (5 * 1024 * 1024 + 1))
+    with patch("flask_app.services.opensearch.vector_search") as vs, \
+         patch("flask_app.services.llm.get_image_embedding") as embed:
+        r = client.post(
+            "/search",
+            data={"image": (payload, "big.png")},
+            content_type="multipart/form-data",
+        )
+
+    assert r.status_code == 413
+    vs.assert_not_called()
+    embed.assert_not_called()
+
+
+def test_results_image_upload_valid_png(client):
+    """
+    Input: POST /search with tiny PNG bytes, mimetype image/png
+    Output: 200; vector_search called with content_type_prefix image/
+    Details:
+        A valid upload embeds the file and searches image documents.
+    """
+    png = io.BytesIO(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
+        b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+        b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    with patch("flask_app.services.llm.get_image_embedding",
+               return_value=[0.1] * 2048), \
+         patch("flask_app.services.opensearch.vector_search",
+               return_value=[_IMAGE_HIT]) as vs, \
+         patch("flask_app.routes.search.get_client", return_value=MagicMock()):
+        r = client.post(
+            "/search",
+            data={"image": (png, "tiny.png", "image/png")},
+        )
+
+    assert r.status_code == 200
+    assert vs.call_args.kwargs["content_type_prefix"] == "image/"
+
+
+def test_results_images_tab_uses_keyword_search(client):
+    """
+    Input: GET /search?q=cat&tab=images with a mocked backend result
+    Output: 200; bm25_search filtered to image/*; no embedding call
+    Details:
+        The image tab is keyword search over stored image text and captions,
+        so it stays responsive when the LLM gateway is down.
+    """
+    backend = MagicMock()
+    backend.bm25_search.return_value = [_IMAGE_HIT]
+    backend.count_bm25.side_effect = [7, 3]
+    with patch("flask_app.routes.search.get_backend", return_value=backend), \
+         patch("flask_app.routes.search.get_client", return_value=MagicMock()), \
+         patch("flask_app.services.llm.get_embedding") as embed:
+        r = client.get("/search?q=cat&tab=images")
+
+    assert r.status_code == 200
+    assert backend.bm25_search.call_args.kwargs["content_type"] == "image/*"
+    embed.assert_not_called()
+    assert b"cat.png" in r.data
+    body = r.get_data(as_text=True)
+    assert ">7<" in body.replace("\n", "") and ">3<" in body.replace("\n", "")
+
+
+def test_home_offers_image_search(client):
+    """
+    Input: GET /
+    Output: a plus control with a URL form and a multipart upload form
+    """
+    r = client.get("/")
+    body = r.get_data(as_text=True)
+    assert r.status_code == 200
+    assert 'name="image_url"' in body
+    assert 'name="image"' in body
+    assert 'enctype="multipart/form-data"' in body
+    assert 'aria-label="Search by image"' in body
+
+
+def test_images_tab_shows_async_semantic_column(client):
+    """
+    Input: GET /search?q=cat&tab=images
+    Output: the image tab renders the loading column that fetches
+            /api/semantic/images, and skips the AI summary column
+    """
+    r = client.get("/search?q=cat&tab=images")
+    body = r.get_data(as_text=True)
+
+    assert r.status_code == 200
+    assert "/api/semantic/images" in body
+    assert "Semantic image matches" in body
+    assert "shse-slide" in body
+    assert "AI summary" not in body
+
+
+def test_images_tab_renders_an_image_grid_with_a_toggle(client):
+    """
+    Input: GET /search?q=cat&tab=images with one result
+    Output: img grid markup, a Standard/Semantic toggle, and the async column
+    """
+    backend = MagicMock()
+    backend.bm25_search.return_value = [_IMAGE_HIT]
+    with patch("flask_app.routes.search.get_backend", return_value=backend), \
+         patch("flask_app.routes.search.get_client", return_value=MagicMock()):
+        body = client.get("/search?q=cat&tab=images").get_data(as_text=True)
+
+    assert "shse-img-grid" in body
+    assert "/img?u=" in body
+    assert 'alt="a cat"' in body
+    assert "img-tab-standard" in body and "img-tab-semantic" in body
+    assert "/api/semantic/images" in body
+
+
+def test_image_proxy_streams_an_allowed_image(client):
+    """
+    Input: an image URL on a crawler target host
+    Output: 200 with the image bytes and a long cache lifetime
+    """
+    resp = MagicMock(status_code=200, content=b"img-bytes",
+                     headers={"Content-Type": "image/png"}, url="http://svc.lab/a.png")
+    resp.raise_for_status.return_value = None
+    with patch("flask_app.routes.search._allowed_image_hosts", return_value={"svc.lab"}), \
+         patch("requests.get", return_value=resp):
+        r = client.get("/img?u=http://svc.lab/a.png")
+
+    assert r.status_code == 200
+    assert r.data == b"img-bytes"
+    assert r.headers["Content-Type"].startswith("image/png")
+    assert "max-age=86400" in r.headers["Cache-Control"]
+
+
+def test_image_proxy_rejects_unknown_host(client):
+    """
+    Input: an image URL on a host the crawler never targeted
+    Output: 403 and no outbound request
+    """
+    with patch("flask_app.routes.search._allowed_image_hosts", return_value={"svc.lab"}), \
+         patch("requests.get") as get:
+        r = client.get("/img?u=http://evil.example/x.png")
+
+    assert r.status_code == 403
+    get.assert_not_called()
+
+
+def test_image_proxy_rejects_non_image_body(client):
+    """
+    Input: a target host answering with HTML
+    Output: 415
+    """
+    resp = MagicMock(content=b"<html>", headers={"Content-Type": "text/html"},
+                     url="http://svc.lab/page")
+    resp.raise_for_status.return_value = None
+    with patch("flask_app.routes.search._allowed_image_hosts", return_value={"svc.lab"}), \
+         patch("requests.get", return_value=resp):
+        r = client.get("/img?u=http://svc.lab/page")
+
+    assert r.status_code == 415

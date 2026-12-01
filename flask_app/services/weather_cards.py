@@ -54,6 +54,17 @@ _WEATHER_KEYWORDS = re.compile(
 # NWS wind speed pattern: "10 mph" or "5 to 10 mph"
 _RE_NWS_WIND = re.compile(r"(\d+)\s+mph$", re.IGNORECASE)
 
+# Home Assistant reports each weather entity's values in its own unit. The card
+# renders metric, so convert from the unit attributes. Missing units mean the
+# adapter's historical assumption: °C and km/h.
+_KPH_PER_WIND_UNIT = {
+    "km/h": 1.0,
+    "mph":  1.609344,
+    "m/s":  3.6,
+    "kn":   1.852,
+    "ft/s": 1.09728,
+}
+
 
 # Functions
 def detect_weather_query(q: str) -> bool:
@@ -64,15 +75,34 @@ def detect_weather_query(q: str) -> bool:
     return bool(_WEATHER_KEYWORDS.search(q))
 
 
+def _to_celsius(value, unit: str):
+    """Convert a Home Assistant temperature to °C; pass None through."""
+    if value is None:
+        return None
+    if unit in ("°F", "F"):
+        return round((value - 32) * 5 / 9, 1)
+    return value
+
+
+def _to_kph(value, unit: str):
+    """Convert a Home Assistant wind speed to km/h; pass None through."""
+    if value is None:
+        return None
+    factor = _KPH_PER_WIND_UNIT.get(unit)
+    return round(value * factor, 1) if factor is not None else value
+
+
 def _fetch_ha(config: dict) -> dict:
     """
     Input: config dict with HA_URL, HA_TOKEN, HA_WEATHER_ENTITY
     Output: weather dict {temp_c, conditions, humidity, wind_kph, source}
     Details:
         GETs the Home Assistant state for the configured weather entity.
+        Converts temperature and wind speed from the entity's unit
+        attributes to °C and km/h.
         Raises RuntimeError on non-200 or missing attributes.
     """
-    url = f"{config['HA_URL']}/api/states/{config['HA_WEATHER_ENTITY']}"
+    url = f"{config['HA_URL'].rstrip('/')}/api/states/{config['HA_WEATHER_ENTITY']}"
     headers = {"Authorization": f"Bearer {config['HA_TOKEN']}"}
     resp = _requests.get(url, headers=headers, timeout=_TIMEOUT)
     if resp.status_code != 200:
@@ -80,10 +110,10 @@ def _fetch_ha(config: dict) -> dict:
     data = resp.json()
     attrs = data.get("attributes", {})
     return {
-        "temp_c":    attrs.get("temperature"),
+        "temp_c":    _to_celsius(attrs.get("temperature"), attrs.get("temperature_unit") or "°C"),
         "conditions":data.get("state", "unknown"),
         "humidity":  attrs.get("humidity"),
-        "wind_kph":  attrs.get("wind_speed"),
+        "wind_kph":  _to_kph(attrs.get("wind_speed"), attrs.get("wind_speed_unit") or "km/h"),
         "source":    "Home Assistant",
     }
 

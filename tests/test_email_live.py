@@ -9,11 +9,11 @@ Description:
     All tests skip automatically when Mailpit is unreachable so the main suite
     passes in environments without the services VM.
 
-    Default target: 172.27.72.57 (override with MAILPIT_HOST / MAILPIT_SMTP_PORT /
+    Default target: localhost (override with MAILPIT_HOST / MAILPIT_SMTP_PORT /
     MAILPIT_API_PORT env vars).
 
     Run live tests explicitly:
-        MAILPIT_HOST=172.27.72.57 pytest tests/test_email_live.py -v
+        MAILPIT_HOST=localhost pytest tests/test_email_live.py -v
 """
 # Imports
 import logging
@@ -28,7 +28,7 @@ from flask import Flask
 # Globals
 logger = logging.getLogger(__name__)
 
-MAILPIT_HOST      = os.environ.get("MAILPIT_HOST",      "172.27.72.57")
+MAILPIT_HOST      = os.environ.get("MAILPIT_HOST",      "localhost")
 MAILPIT_SMTP_PORT = int(os.environ.get("MAILPIT_SMTP_PORT", "1025"))
 MAILPIT_API_PORT  = int(os.environ.get("MAILPIT_API_PORT",  "8025"))
 _MAILPIT_API      = f"http://{MAILPIT_HOST}:{MAILPIT_API_PORT}"

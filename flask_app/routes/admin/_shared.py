@@ -66,17 +66,18 @@ def _probe_services():
     Input: None
     Output: dict {service: {status, latency_ms, message}}
     Details:
-        Probes OpenSearch, Nutch, LLM API, Redis, Celery, MariaDB, and SSO.
+        Probes OpenSearch, LLM API, Redis, Huey, MariaDB, SSO, and crawler.
+        Crawler status is local (SQLite BFS); there is no REST crawl service.
         Returns up, down, degraded, or disabled per service.
         Each probe catches its own errors so one failure does not stop the rest.
     """
     from concurrent.futures import ThreadPoolExecutor
-    from flask_app.services.opensearch import get_client as os_client
+    from flask_app.services.index_backend import get_backend
     from flask_app.config import Config
     from flask_app import db
 
     # Each probe is independent. It catches its own exceptions and returns a
-    # (key, result) tuple, so it is safe to run concurrently. The six network
+    # (key, result) tuple, so it is safe to run concurrently. The five network
     # probes run in a thread pool. The MariaDB probe stays on the request
     # thread because db.session is request-scoped. Concurrent probes bound
     # the wait to about one _PROBE_TIMEOUT, not the sum of all timeouts.
@@ -84,7 +85,7 @@ def _probe_services():
     def _probe_opensearch():
         try:
             t0 = time.monotonic()
-            client = os_client()
+            client = get_backend().get_client()
             health = client.cluster.health()
             ms = int((time.monotonic() - t0) * 1000)
             status_map = {"green": "up", "yellow": "degraded", "red": "down"}
@@ -108,26 +109,9 @@ def _probe_services():
             logger.warning("OpenSearch probe failed", exc_info=True)
             return ("opensearch", {"status": "down", "latency_ms": None, "message": str(exc)[:80]})
 
-    def _probe_nutch():
-        try:
-            t0 = time.monotonic()
-            resp = _requests.get(
-                f"http://{Config.NUTCH_HOST}:{Config.NUTCH_PORT}/admin/",
-                timeout=_PROBE_TIMEOUT,
-            )
-            ms = int((time.monotonic() - t0) * 1000)
-            return ("nutch", {
-                "status": "up" if resp.ok else "degraded",
-                "latency_ms": ms,
-                "message": None if resp.ok else f"HTTP {resp.status_code}",
-            })
-        except Exception as exc:
-            _exc = str(exc)
-            if "Max retries" in _exc or "Connection refused" in _exc:
-                logger.warning("Nutch REST server unreachable — reporting disabled", exc_info=True)
-                return ("nutch", {"status": "disabled", "latency_ms": None, "message": "REST server not running in this image"})
-            logger.warning("Nutch probe failed", exc_info=True)
-            return ("nutch", {"status": "down", "latency_ms": None, "message": _exc[:80]})
+    def _probe_crawler():
+        return ("crawler", {"status": "up", "latency_ms": None,
+                          "message": "in-process BFS; frontier in SQLite"})
 
     def _probe_llm():
         try:
@@ -161,19 +145,21 @@ def _probe_services():
             logger.warning("Redis probe failed", exc_info=True)
             return ("redis", {"status": "down", "latency_ms": None, "message": str(exc)[:80]})
 
-    def _probe_celery():
+    def _probe_huey():
         try:
-            from celery_worker.app import celery as _celery
+            from celery_worker.app import huey as _huey
             t0 = time.monotonic()
-            inspector = _celery.control.inspect(timeout=_PROBE_TIMEOUT)
-            active = inspector.ping()
+            pending = _huey.storage.queue_size()
             ms = int((time.monotonic() - t0) * 1000)
-            if active:
-                return ("celery", {"status": "up", "latency_ms": ms, "message": f"{len(active)} worker(s) responding"})
-            return ("celery", {"status": "down", "latency_ms": ms, "message": "No workers responded"})
+            # Huey has no consumer heartbeat. A reachable queue with a small
+            # backlog means the broker is fine; a stuck consumer shows as a
+            # backlog that keeps growing.
+            status = "up" if pending < 100 else "degraded"
+            return ("huey", {"status": status, "latency_ms": ms,
+                             "message": f"{pending} task(s) queued"})
         except Exception as exc:
-            logger.warning("Celery probe failed", exc_info=True)
-            return ("celery", {"status": "down", "latency_ms": None, "message": str(exc)[:80]})
+            logger.warning("Huey probe failed", exc_info=True)
+            return ("huey", {"status": "down", "latency_ms": None, "message": str(exc)[:80]})
 
     def _probe_sso():
         if not Config.SSO_ENABLED:
@@ -204,13 +190,13 @@ def _probe_services():
         logger.warning("MariaDB probe failed", exc_info=True)
         results["mariadb"] = {"status": "down", "latency_ms": None, "message": str(exc)[:80]}
 
-    # Run the six independent network probes concurrently.
-    network_probes = (_probe_opensearch, _probe_nutch, _probe_llm,
-                      _probe_redis, _probe_celery, _probe_sso)
+    # Run the five independent network probes concurrently.
+    network_probes = (_probe_opensearch, _probe_crawler, _probe_llm,
+                      _probe_redis, _probe_huey, _probe_sso)
     with ThreadPoolExecutor(max_workers=len(network_probes)) as pool:
         for key, value in pool.map(lambda p: p(), network_probes):
             results[key] = value
 
     # Preserve the original key order for stable dashboard rendering.
-    order = ("opensearch", "nutch", "llm_api", "redis", "celery", "mariadb", "sso")
+    order = ("opensearch", "crawler", "llm_api", "redis", "huey", "mariadb", "sso")
     return {k: results[k] for k in order if k in results}

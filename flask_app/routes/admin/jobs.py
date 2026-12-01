@@ -128,8 +128,7 @@ def job_logs(job_id):
     Input: job_id URL param
     Output: JSON with job status and error message
     Details:
-        Returns the stored error message and (if available) the Celery
-        task traceback from the result backend.
+        Returns the stored error message from the CrawlJob row.
     """
     from flask_app import db
     from flask_app.models.crawl_job import CrawlJob
@@ -146,16 +145,8 @@ def job_logs(job_id):
         "traceback": None,
     }
 
-    # Try to get the full traceback from Celery result backend
-    if job.task_id:
-        try:
-            from celery_worker.app import celery
-            ar = celery.AsyncResult(job.task_id)
-            if ar.failed():
-                result["traceback"] = str(ar.traceback)
-        except Exception:
-            logger.warning("Failed to fetch Celery traceback for job %s", job_id, exc_info=True)
-
+    # Huey stores results in Redis, but a failed job's traceback already lands
+    # in CrawlJob.message. No second lookup.
     return jsonify(result)
 
 

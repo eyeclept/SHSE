@@ -96,37 +96,37 @@ def _fake(name, args):
     return lambda q: args
 
 
-def test_single_candidate_renders_without_calling_laya():
-    with patch.object(inline.laya_client, "rank_cards") as rank:
+def test_single_candidate_renders_without_calling_judge():
+    with patch.object(inline.judge, "rank_cards") as rank:
         card, ctx = inline.build_inline_card("what is 12 times 8")
     rank.assert_not_called()
     assert card["type"] == "calculator"
     assert card["body"] == "12 * 8 = 96"
 
 
-def test_no_candidate_returns_none_without_calling_laya():
-    with patch.object(inline.laya_client, "rank_cards") as rank:
+def test_no_candidate_returns_none_without_calling_judge():
+    with patch.object(inline.judge, "rank_cards") as rank:
         assert inline.build_inline_card("sunny day real estate band") == (None, None)
     rank.assert_not_called()
 
 
-def test_multiple_candidates_follow_laya_order():
+def test_multiple_candidates_follow_judge_order():
     extractors = {n: (lambda q: None) for n in _ORDER}
     extractors["calculator"] = lambda q: {"expression": "2+2"}
     extractors["unit_converter"] = lambda q: {"value": 1.0, "from_unit": "km", "to_unit": "m"}
     with patch.dict(inline.EXTRACTORS, extractors), \
-         patch.object(inline.laya_client, "rank_cards", return_value=["unit_converter", "calculator"]) as rank:
+         patch.object(inline.judge, "rank_cards", return_value=["unit_converter", "calculator"]) as rank:
         card, _ = inline.build_inline_card("ambiguous")
     rank.assert_called_once_with("ambiguous", ["calculator", "unit_converter"])
     assert card["type"] == "unit_converter"
 
 
-def test_multiple_candidates_use_default_order_when_laya_unavailable():
+def test_multiple_candidates_use_default_order_when_judge_unavailable():
     extractors = {n: (lambda q: None) for n in _ORDER}
     extractors["calculator"] = lambda q: {"expression": "2+2"}
     extractors["unit_converter"] = lambda q: {"value": 1.0, "from_unit": "km", "to_unit": "m"}
     with patch.dict(inline.EXTRACTORS, extractors), \
-         patch.object(inline.laya_client, "rank_cards", return_value=None):
+         patch.object(inline.judge, "rank_cards", return_value=None):
         card, _ = inline.build_inline_card("ambiguous")
     assert card["type"] == "calculator"
 
@@ -136,7 +136,7 @@ def test_renderer_without_result_falls_through_to_next_candidate():
     extractors["weather"] = lambda q: {}
     extractors["calculator"] = lambda q: {"expression": "2+2"}
     with patch.dict(inline.EXTRACTORS, extractors), \
-         patch.object(inline.laya_client, "rank_cards", return_value=["weather", "calculator"]), \
+         patch.object(inline.judge, "rank_cards", return_value=["weather", "calculator"]), \
          patch.dict(inline._RENDERERS, {"weather": lambda args: (None, None)}):
         card, _ = inline.build_inline_card("ambiguous")
     assert card["type"] == "calculator"

@@ -25,24 +25,71 @@
     </p>
   </div>
 
-  <form method="get" action="{{ url_for('search.results') }}"
-        class="shse-home-search"
-        style="width: min(640px, 92vw); display:flex; align-items:center;
-               height:58px; background:var(--shse-surface);
-               border:1px solid var(--shse-border); border-radius:29px;
-               padding:0 14px 0 19px; box-shadow:var(--shse-shadow-sm);
-               transition:border-color .12s, box-shadow .12s;">
-    <span style="color:var(--shse-text-faint); display:flex;">{{ icon.search(20) }}</span>
-    <input type="search" name="q" autofocus autocomplete="off"
-           placeholder="Search your homelab…"
-           style="flex:1; border:none; outline:none; background:transparent;
-                  color:var(--shse-text); padding:0 12px; font-size:17px;
-                  height:100%;">
-    <button type="submit" class="shse-btn shse-btn-primary"
-            style="height:48px; border-radius:24px; padding:0 18px;">
-      {{ icon.search(14) }}
-    </button>
-  </form>
+  <div style="position:relative; width: min(640px, 92vw);">
+
+    <details class="shse-image-add"
+             style="position:absolute; left:10px; top:29px; transform:translateY(-50%); z-index:25;">
+      <summary aria-label="Search by image" title="Search by image"
+               style="list-style:none; cursor:pointer; display:flex; align-items:center;
+                      justify-content:center; width:34px; height:34px; border-radius:50%;
+                      color:var(--shse-text-faint);">
+        {{ icon.plus(18) }}
+      </summary>
+      <div style="position:absolute; top:calc(100% + 8px); left:0;
+                  width:min(420px, 88vw); background:var(--shse-surface);
+                  border:1px solid var(--shse-border); border-radius:12px;
+                  padding:14px 16px; box-shadow:var(--shse-shadow-sm);
+                  display:flex; flex-direction:column; gap:12px; text-align:left;">
+        <form method="get" action="{{ url_for('search.results') }}"
+              style="display:flex; flex-direction:column; gap:6px;">
+          <label for="home-image-url" style="font-size:12px; color:var(--shse-text-muted);">
+            Paste an image URL
+          </label>
+          <div style="display:flex; gap:8px;">
+            <input id="home-image-url" name="image_url" type="url"
+                   placeholder="https://example.com/photo.jpg" required
+                   style="flex:1; min-width:0; padding:8px 10px; font-size:14px;
+                          background:var(--shse-bg); color:var(--shse-text);
+                          border:1px solid var(--shse-border); border-radius:8px;">
+            <button type="submit" class="shse-btn shse-btn-primary"
+                    style="padding:0 12px;">Search</button>
+          </div>
+        </form>
+        <form method="post" action="{{ url_for('search.results') }}"
+              enctype="multipart/form-data"
+              style="display:flex; flex-direction:column; gap:6px;">
+          <label for="home-image-file" style="font-size:12px; color:var(--shse-text-muted);">
+            Upload an image
+          </label>
+          <div style="display:flex; gap:8px;">
+            <input id="home-image-file" name="image" type="file" accept="image/*"
+                   style="flex:1; min-width:0; font-size:13px; color:var(--shse-text-muted);">
+            <button type="submit" class="shse-btn shse-btn-primary"
+                    style="padding:0 12px;">Search</button>
+          </div>
+        </form>
+      </div>
+    </details>
+
+    <form method="get" action="{{ url_for('search.results') }}"
+          class="shse-home-search"
+          style="width:100%; display:flex; align-items:center;
+                 height:58px; background:var(--shse-surface);
+                 border:1px solid var(--shse-border); border-radius:29px;
+                 padding:0 14px 0 52px; box-shadow:var(--shse-shadow-sm);
+                 transition:border-color .12s, box-shadow .12s;">
+      <span style="color:var(--shse-text-faint); display:flex;">{{ icon.search(20) }}</span>
+      <input type="search" name="q" autofocus autocomplete="off"
+             placeholder="Search your homelab…"
+             style="flex:1; border:none; outline:none; background:transparent;
+                    color:var(--shse-text); padding:0 12px; font-size:17px;
+                    height:100%;">
+      <button type="submit" class="shse-btn shse-btn-primary"
+              style="height:48px; border-radius:24px; padding:0 18px;">
+        {{ icon.search(14) }}
+      </button>
+    </form>
+  </div>
 
   <script>
     (function () {

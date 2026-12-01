@@ -39,7 +39,7 @@ def _c(section, key, fallback=""):
 class Config:
     """
     Input: config.ini and environment variables
-    Output: Configuration object consumed by Flask and Celery
+    Output: Configuration object consumed by Flask and the Huey consumer
     Details:
         Secrets are read exclusively from environment variables.
         All other settings come from config.ini with env var override.
@@ -68,35 +68,49 @@ class Config:
     OPENSEARCH_PORT = int(_c("opensearch", "port", "9200"))
     OPENSEARCH_USER = _c("opensearch", "user", "admin")
 
-    # ── Redis / Celery ─────────────────────────────────────────────────────
+    # ── Meilisearch (alternative search backend) ───────────────────────────
+    # Master key is a secret: environment only, like the OpenSearch password.
+    MEILI_HOST = _c("meilisearch", "host", "localhost")
+    MEILI_PORT = int(_c("meilisearch", "port", "7700"))
+    MEILI_KEY  = os.environ.get("MEILI_MASTER_KEY", "")
+
+    # ── Search backend ─────────────────────────────────────────────────────
+    # Which index implementation serves crawls and searches. "opensearch"
+    # (default) and "meilisearch" are both implemented; see
+    # services/index_backend.py.
+    SEARCH_BACKEND = _c("search", "backend", "opensearch")
+
+    # ── Redis / Huey ───────────────────────────────────────────────────────
     REDIS_HOST = _c("redis", "host", "localhost")
     REDIS_PORT = int(_c("redis", "port", "6379"))
-    CELERY_BROKER_URL = (
+    REDIS_URL = (
         f"redis://:{REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/0"
         if REDIS_PASSWORD else
         f"redis://{REDIS_HOST}:{REDIS_PORT}/0"
     )
 
-    # ── Nutch ──────────────────────────────────────────────────────────────
-    NUTCH_HOST          = _c("nutch", "host",          "localhost")
-    NUTCH_PORT          = int(_c("nutch", "port",          "8081"))
-    NUTCH_DEFAULT_DEPTH = int(_c("nutch", "default_depth", "2"))
-    NUTCH_MAX_DEPTH     = int(_c("nutch", "max_depth",     "16"))
-    NUTCH_MAX_URLS      = int(_c("nutch", "max_urls",      "500"))
+    # ── Crawl limits ───────────────────────────────────────────────────────
+    CRAWLER_DEFAULT_DEPTH = int(_c("crawler", "default_depth", "2"))
+    CRAWLER_MAX_DEPTH     = int(_c("crawler", "max_depth",     "16"))
+    CRAWLER_MAX_URLS      = int(_c("crawler", "max_urls",      "500"))
+    CRAWLER_DB_PATH       = _c("crawler", "db_path", "data/crawler.sqlite")
 
-    # ── LLM API ────────────────────────────────────────────────────────────
-    LLM_API_BASE       = _c("llm", "api_base",       "http://localhost:11434/v1")
-    LLM_EMBED_MODEL    = _c("llm", "embed_model",    "nomic-embed-text")
-    LLM_GEN_MODEL      = _c("llm", "gen_model",      "granite4.1:8b")
-    LLM_REWRITE_MODEL  = _c("llm", "rewrite_model",  "granite4.1:3b")
-    LLM_TRANSLATE_MODEL= _c("llm", "translate_model","aya-expanse:8b")
+    # ── LLM API (LiteLLM OpenAI-compatible gateway) ─────────────────────────
+    LLM_API_BASE       = _c("llm", "api_base",       "http://localhost:4000/v1")
+    LLM_API_KEY        = os.environ.get("LLM_API_KEY", "")
+    CAPTION_MODEL      = _c("llm", "caption_model", "lfm3-vl:latest")
+    CAPTION_ENABLED    = _c("llm", "caption_enabled", "true").lower() in ("true", "1")
+    LLM_EMBED_MODEL    = _c("llm", "embed_model",    "qwen3-vl-embedding-2b")
+    LLM_GEN_MODEL      = _c("llm", "gen_model",      "lfm3-1.7b")
+    LLM_REWRITE_MODEL  = _c("llm", "rewrite_model",  "lfm3-1.7b")
+    LLM_TRANSLATE_MODEL= _c("llm", "translate_model","lfm3-1.7b")
     QUERY_REWRITE_ENABLED = _c("llm", "query_rewrite", "false").lower() in ("true", "1")
     CPU_EMBED_FALLBACK    = _c("llm", "cpu_fallback",  "false").lower() in ("true", "1")
 
-    # Laya on Ollama through GpuBroker-Proxy (:11434). The dedicated
-    # Laya container is down. See flask_app/services/laya_client.py.
-    LAYA_API_BASE = _c("laya", "api_base", "http://localhost:11434")
-    LAYA_ENABLED  = _c("laya", "enabled", "false").lower() in ("true", "1")
+    # Card-ranking judge on LiteLLM. Same gateway as LLM_API_BASE; the
+    # client strips that base's /v1 suffix. Disabled by default.
+    JUDGE_ENABLED = _c("llm", "judge_enabled", "false").lower() in ("true", "1")
+    JUDGE_MODEL   = _c("llm", "judge_model", "d1-mini")
 
     # ── StarDict ───────────────────────────────────────────────────────────
     STARDICT_DICT_PATH = _c("stardict", "dict_path", "/app/dicts")

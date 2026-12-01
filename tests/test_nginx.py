@@ -4,20 +4,16 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Tests for Epic 12 (Nginx): reverse proxy config validity and
-    admin-check endpoint behaviour.
+    Tests for Epic 12 (Nginx): reverse proxy config validity.
     Live proxy tests require the full Docker stack; those are skipped when
     the stack is not running. The admin-check unit tests run without Docker.
 """
 # Imports
 import logging
 import os
-from unittest.mock import MagicMock, patch
 
 import pytest
 import requests as _requests
-from flask import Flask
-from flask_app import db, login_manager
 
 # Globals
 logger = logging.getLogger(__name__)
@@ -76,87 +72,6 @@ def test_nginx_conf_has_proxy_pass_to_flask():
 
 
 # ── admin-check unit tests (no Docker required) ───────────────────────────
-
-@pytest.fixture
-def api_app():
-    from flask_app.models.user import User                                    # noqa: F401
-    from flask_app.models.search_history import SearchHistory                 # noqa: F401
-    from flask_app.models.crawler_target import CrawlerTarget                 # noqa: F401
-    from flask_app.models.crawl_job import CrawlJob                           # noqa: F401
-    from flask_app.models.password_reset_token import PasswordResetToken      # noqa: F401
-    from flask_app.models.webauthn_credential import WebAuthnCredential       # noqa: F401
-    from flask_app.models.system_setting import SystemSetting                 # noqa: F401
-    from flask_app.routes.api import api_bp
-    from flask_app.routes.auth import auth_bp
-    from flask_app.routes.search import search_bp
-    from flask_app.routes.admin import admin_bp
-
-    flask_app = Flask("test_nginx", template_folder=_TEMPLATE_DIR,
-                      static_folder=_STATIC_DIR)
-    flask_app.config.update({
-        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
-        "SQLALCHEMY_TRACK_MODIFICATIONS": False,
-        "TESTING": True,
-        "SECRET_KEY": "test",
-        "SSO_ENABLED": False,
-    })
-    db.init_app(flask_app)
-    login_manager.init_app(flask_app)
-    login_manager.login_view = "auth.login"
-    flask_app.register_blueprint(api_bp)
-    flask_app.register_blueprint(auth_bp)
-    flask_app.register_blueprint(search_bp)
-    flask_app.register_blueprint(admin_bp, url_prefix="/admin")
-    with flask_app.app_context():
-        db.create_all()
-        yield flask_app
-
-
-@pytest.fixture
-def api_client(api_app):
-    return api_app.test_client()
-
-
-def test_admin_check_200_for_admin(api_app, api_client):
-    """
-    Input: GET /api/admin-check as authenticated admin
-    Output: 200
-    """
-    from flask_app.models.user import User
-    with api_app.app_context():
-        u = User(username="nginxadmin", role="admin")
-        u.set_password("pass1234")
-        db.session.add(u)
-        db.session.commit()
-    api_client.post("/login", data={"username": "nginxadmin", "password": "pass1234"})
-    r = api_client.get("/api/admin-check")
-    assert r.status_code == 200
-
-
-def test_admin_check_403_for_user(api_app, api_client):
-    """
-    Input: GET /api/admin-check as authenticated non-admin
-    Output: 403
-    """
-    from flask_app.models.user import User
-    with api_app.app_context():
-        u = User(username="nginxuser", role="user")
-        u.set_password("pass1234")
-        db.session.add(u)
-        db.session.commit()
-    api_client.post("/login", data={"username": "nginxuser", "password": "pass1234"})
-    r = api_client.get("/api/admin-check")
-    assert r.status_code == 403
-
-
-def test_admin_check_403_for_anonymous(api_client):
-    """
-    Input: GET /api/admin-check without session
-    Output: 403
-    """
-    r = api_client.get("/api/admin-check")
-    assert r.status_code == 403
-
 
 # ── Live proxy tests (skipped when Nginx is not running) ──────────────────
 

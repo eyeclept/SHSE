@@ -39,7 +39,7 @@ def test_vectorize_pending_uses_one_bulk_per_page():
     with patch("flask_app.services.opensearch.get_unvectorized",
                side_effect=[page1, []]), \
          patch("celery_worker.tasks.vectorize._embed_page",
-               return_value={"d1": [0.1] * 768, "d2": [0.1] * 768}):
+               return_value={"d1": [0.1] * 2048, "d2": [0.1] * 2048}):
         vectorized, attempted = vectorize._vectorize_pending_impl(os_client=mock_client)
 
     assert attempted == 2
@@ -50,7 +50,7 @@ def test_vectorize_pending_uses_one_bulk_per_page():
     body = mock_client.bulk.call_args.kwargs.get("body") or mock_client.bulk.call_args.args[0]
     assert len(body) == 4  # 2 docs × (action line + doc line)
     assert body[0] == {"update": {"_index": vectorize._INDEX_NAME, "_id": "d1"}}
-    assert body[1] == {"doc": {"embedding": [0.1] * 768, "vectorized": True}}
+    assert body[1] == {"doc": {"embedding": [0.1] * 2048, "vectorized": True}}
     assert body[2] == {"update": {"_index": vectorize._INDEX_NAME, "_id": "d2"}}
 
 
@@ -96,7 +96,7 @@ def test_vectorize_pending_counts_only_successful_bulk_items():
     with patch("flask_app.services.opensearch.get_unvectorized",
                side_effect=[page1, []]), \
          patch("celery_worker.tasks.vectorize._embed_page",
-               return_value={"d1": [0.1] * 768, "d2": [0.1] * 768}):
+               return_value={"d1": [0.1] * 2048, "d2": [0.1] * 2048}):
         vectorized, attempted = vectorize._vectorize_pending_impl(os_client=mock_client)
 
     assert attempted == 2
@@ -122,13 +122,13 @@ def test_embed_page_batches_normal_sized_docs():
     ]
 
     with patch("flask_app.services.llm.get_embeddings_batch",
-               return_value=[[0.1] * 768, [0.2] * 768]) as mock_batch, \
+               return_value=[[0.1] * 2048, [0.2] * 2048]) as mock_batch, \
          patch("flask_app.services.llm.get_embedding") as mock_single:
         embeddings = vectorize._embed_page(hits, llm_session=None)
 
     mock_batch.assert_called_once_with(["alpha", "beta"], session=None)
     mock_single.assert_not_called()
-    assert embeddings == {"d1": [0.1] * 768, "d2": [0.2] * 768}
+    assert embeddings == {"d1": [0.1] * 2048, "d2": [0.2] * 2048}
 
 
 def test_embed_page_falls_back_to_per_doc_on_batch_failure():
@@ -145,11 +145,11 @@ def test_embed_page_falls_back_to_per_doc_on_batch_failure():
 
     with patch("flask_app.services.llm.get_embeddings_batch", return_value=None), \
          patch("flask_app.services.llm.get_embedding",
-               side_effect=[[0.1] * 768, [0.2] * 768]) as mock_single:
+               side_effect=[[0.1] * 2048, [0.2] * 2048]) as mock_single:
         embeddings = vectorize._embed_page(hits, llm_session=None)
 
     assert mock_single.call_count == 2
-    assert embeddings == {"d1": [0.1] * 768, "d2": [0.2] * 768}
+    assert embeddings == {"d1": [0.1] * 2048, "d2": [0.2] * 2048}
 
 
 def test_embed_page_routes_oversized_doc_through_embed_text():
@@ -167,14 +167,14 @@ def test_embed_page_routes_oversized_doc_through_embed_text():
     ]
 
     with patch("celery_worker.tasks.vectorize._embed_text",
-               return_value=[0.9] * 768) as mock_embed_text, \
+               return_value=[0.9] * 2048) as mock_embed_text, \
          patch("flask_app.services.llm.get_embeddings_batch",
-               return_value=[[0.1] * 768]) as mock_batch:
+               return_value=[[0.1] * 2048]) as mock_batch:
         embeddings = vectorize._embed_page(hits, llm_session=None)
 
     mock_embed_text.assert_called_once_with(big_text, None)
     mock_batch.assert_called_once_with(["alpha"], session=None)
-    assert embeddings == {"big": [0.9] * 768, "small": [0.1] * 768}
+    assert embeddings == {"big": [0.9] * 2048, "small": [0.1] * 2048}
 
 
 if __name__ == "__main__":
@@ -218,7 +218,7 @@ def test_vectorize_pending_creates_no_job_row_when_nothing_pending(monkeypatch):
     monkeypatch.setattr(utils, "_app", app)
     monkeypatch.setattr(vectorize, "_vectorize_pending_impl", lambda **k: (0, 0))
 
-    result = vectorize.vectorize_pending()
+    result = vectorize._vectorize_pending_task.call_local()
     assert result == 0
     with app.app_context():
         assert db.session.query(CrawlJob).count() == 0
@@ -237,7 +237,7 @@ def test_vectorize_pending_records_job_row_when_work_done(monkeypatch):
     monkeypatch.setattr(utils, "_app", app)
     monkeypatch.setattr(vectorize, "_vectorize_pending_impl", lambda **k: (5, 5))
 
-    result = vectorize.vectorize_pending()
+    result = vectorize._vectorize_pending_task.call_local()
     assert result == 5
     with app.app_context():
         rows = db.session.query(CrawlJob).all()

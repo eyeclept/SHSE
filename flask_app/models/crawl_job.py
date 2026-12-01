@@ -4,7 +4,7 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    CrawlJob model. Tracks Celery task state for each crawl or reindex operation.
+    CrawlJob model. Tracks Huey task state for each crawl or reindex operation.
 """
 # Imports
 from datetime import datetime
@@ -18,8 +18,8 @@ class CrawlJob(db.Model):
     Input: None
     Output: ORM model mapped to the crawl_jobs table
     Details:
-        task_id is the Celery async result ID, used to poll job status.
-        status mirrors Celery states: queued, started, success, failure.
+        task_id is the Huey task ID, used to trace the job to its queue message.
+        status mirrors Huey job states: queued, started, success, failure.
     """
     __tablename__ = "crawl_jobs"
 

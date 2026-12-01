@@ -7,7 +7,7 @@ Description:
     YAML crawler configuration parser.
     Parses the declarative YAML config format. Applies defaults inheritance.
     Persists targets to the crawler_targets table. Converts schedule blocks
-    to Celery Beat crontab entries.
+    to Huey periodic crontab values.
 
     Target types: service, network, oai-pmh, feed, api-push.
     Any field omitted from a target is inherited from the top-level defaults block.
@@ -17,7 +17,7 @@ import copy
 import logging
 
 import yaml
-from celery.schedules import crontab
+from huey import crontab
 
 # Globals
 logger = logging.getLogger(__name__)
@@ -93,16 +93,17 @@ def parse_config(yaml_str):
     return resolved
 
 
-def to_beat_entry(target):
+def to_huey_entry(target):
     """
     Input:
         target - dict, resolved target dict (as returned by parse_config)
     Output:
         dict with keys 'task', 'schedule' (crontab), 'args' ([target nickname])
-        suitable for inclusion in a Celery Beat CELERYBEAT_SCHEDULE dict.
+        consumed by load_periodic_tasks, which registers Huey periodic tasks.
         Returns None if the target has no schedule block.
     Details:
-        Converts the YAML schedule block to a Celery crontab.
+        Converts the YAML schedule block to a Huey crontab. Huey names the
+        day-of-month argument day, not day_of_month.
         Supported frequencies: hourly, daily, weekly, monthly.
         Time is parsed from the 'time' field (HH:MM format).
         Day-of-week is parsed from 'day' (name or 0-6).
@@ -126,7 +127,7 @@ def to_beat_entry(target):
         tab = crontab(hour=hour, minute=minute, day_of_week=dow)
     elif frequency == "monthly":
         dom = schedule_block.get("day", 1)
-        tab = crontab(hour=hour, minute=minute, day_of_month=dom)
+        tab = crontab(hour=hour, minute=minute, day=dom)
     else:
         tab = crontab(hour=hour, minute=minute)
 
@@ -138,7 +139,7 @@ def to_beat_entry(target):
         # CrawlJob row is even created, so the failure is invisible on the
         # admin dashboard. This was the actual task wired here until 2026-08-26;
         # every Beat-triggered crawl silently no-op'd from day one.
-        "task": "celery_worker.tasks.crawl.scheduled_crawl",
+        "task": "celery_worker.tasks.harvest.scheduled_crawl",
         "schedule": tab,
         "args": [nickname],
     }

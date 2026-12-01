@@ -1,5 +1,5 @@
 [Unit]
-Description=SHSE Services (OpenSearch, MariaDB, Redis, Nutch, Mailpit)
+Description=SHSE Services (OpenSearch, MariaDB, Redis, Mailpit)
 Documentation=https://github.com/youruser/shse
 Requires=docker.service
 After=docker.service network-online.target

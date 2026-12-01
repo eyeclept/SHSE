@@ -9,7 +9,7 @@ StartLimitBurst=3
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-WorkingDirectory=/home/eyeclept/Documents/Code/Projects/SHSE
+WorkingDirectory=/opt/shse
 ExecStart=/usr/bin/docker compose up -d --remove-orphans
 ExecStop=/usr/bin/docker compose down
 ExecReload=/usr/bin/docker compose restart

@@ -58,12 +58,12 @@ def _run_bm25(query: str, k: int, client=None) -> list[str]:
     Input: query - search string; k - result count; client - optional OS client
     Output: list of text chunk strings (may be empty if OpenSearch unreachable)
     Details:
-        Imports the opensearch service at call time so the module can be
-        imported without a live OpenSearch connection.
+        Imports the search backend at call time so the module can be
+        imported without a live index connection.
     """
     try:
-        from flask_app.services.opensearch import bm25_search
-        hits = bm25_search(query, k=k, client=client)
+        from flask_app.services.index_backend import get_backend
+        hits = get_backend().bm25_search(query, k=k, client=client)
         chunks = []
         for hit in hits:
             src = hit.get("_source", {})

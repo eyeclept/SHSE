@@ -17,36 +17,39 @@ Description:
         last_changed_at date        last time the chunk content actually changed (null until first change)
         service_nickname keyword    user-defined label
         content_type    keyword     MIME type
+        page_url        keyword     parent page URL when this document is a page asset (image)
         vectorized      boolean     false until LLM API processes the chunk
         source_type     keyword     ingest method (nutch, oai-pmh, rss, api-push)
         content_hash    keyword     sha256 of chunk text; used for idempotent upsert
 
     Chunk size: 800 words (tiktoken-checked against a 1600-token safety cap)
-    Embedding model: nomic-embed-text (768 dimensions)
+    Embedding model: qwen3-vl-embedding-2b (2048 dimensions, MRL 64-2048)
 """
 # Imports
 import logging
+import math
 import os
 import threading
 import tiktoken
 from opensearchpy import OpenSearch, RequestsHttpConnection
 
+
 # Globals
 logger = logging.getLogger(__name__)
 INDEX_NAME = "shse_pages"
-EMBEDDING_DIM = 768
+EMBEDDING_DIM = 2048
 
 # Lazily-built, process-wide OpenSearch client. The opensearchpy client (and its
 # underlying urllib3 connection pool) is thread-safe for concurrent requests and
 # transparently reconnects after a node restart, so a single long-lived instance
-# is reused across every request and Celery task instead of rebuilding the TLS
+# is reused across every request and Huey task instead of rebuilding the TLS
 # pool on every call.
 _client = None
 _client_lock = threading.Lock()
 
 # Set once create_index() has confirmed the index exists with the correct
-# settings applied, so repeated calls within the same process (every crawl job
-# funnels through create_index()) skip the redundant put_settings PUT. Reset
+# settings applied, so later calls in the same process skip the redundant
+# put_settings PUT. index_pending calls create_index once per target. Reset
 # per-process only. A fresh process re-verifies once, same as _client above.
 _index_settings_verified = False
 _index_settings_lock = threading.Lock()
@@ -77,6 +80,7 @@ INDEX_BODY = {
             "last_changed_at":  {"type": "date"},
             "service_nickname": {"type": "keyword"},
             "content_type":     {"type": "keyword"},
+            "page_url":         {"type": "keyword"},
             "vectorized":       {"type": "boolean"},
             "source_type":      {"type": "keyword"},
             "content_hash":     {"type": "keyword"},
@@ -136,7 +140,7 @@ def get_client():
                 # (e.g. a powered-off VM whose subnet is still up) otherwise
                 # triggers the default 4-attempt retry storm (~12s/call). One
                 # attempt under the default 10s timeout keeps search responsive.
-                # Transient crawl/index blips are covered by Celery task retries.
+                # Transient crawl/index blips are covered by Huey task retries.
                 max_retries=0,
                 retry_on_timeout=False,
             )
@@ -150,11 +154,11 @@ def create_index(client=None):
     Details:
         Creates the shse_pages index with full knn_vector schema. If the index
         already exists, applies max_result_window when this process has not
-        verified settings yet, then returns. The index is never deleted by this
-        app (wipe_index() only clears documents). After this process has confirmed
-        max_result_window is applied, later calls skip re-applying it. Every
-        crawl, incremental, and reindex job funnels through _crawl_target_impl,
-        which calls this on every run.
+        verified settings yet, then returns. wipe_index() drops the index and
+        calls this to recreate it. After this process has confirmed
+        max_result_window is applied, later calls skip re-applying it.
+        index_pending calls this once per target; other pipelines call it at
+        the start of their run.
     """
     global _index_settings_verified
     if client is None:
@@ -314,7 +318,8 @@ def _bulk_with_retry(client, bulk_body, context, max_attempts=3, backoff_base=1.
 
 
 def index_document(url, port, title, crawled_at, service_nickname, content_type, text,
-                   embeddings=None, chunk_size=800, overlap=50, source_type=None, client=None):
+                   embeddings=None, chunk_size=800, overlap=50, source_type=None,
+                   page_url=None, client=None, full_text=True):
     """
     Input: url, port, title, crawled_at, service_nickname, content_type - document metadata;
            text - full document text to chunk and index;
@@ -322,6 +327,8 @@ def index_document(url, port, title, crawled_at, service_nickname, content_type,
            chunk_size - target words per chunk (default 800);
            overlap - words shared between adjacent chunks (default 50);
            source_type - ingest method label (e.g. "nutch", "oai-pmh", "rss", "api-push");
+           page_url - parent page URL when the document is a page asset (image);
+           full_text - False for a links-only pass, where text is just the title;
            client - optional OpenSearch client
     Output: list of OpenSearch bulk response items, one per written chunk (skipped chunks
            absent); items that still failed after the retry-with-backoff attempts inside
@@ -361,9 +368,13 @@ def index_document(url, port, title, crawled_at, service_nickname, content_type,
             src = ex.get("_source", {})
             if (src.get("content_hash") == content_hash
                     and src.get("chunk_algo") == CHUNK_ALGO_VERSION):
-                # Content unchanged. Bump crawled_at only via partial update
+                # Content unchanged. Bump crawled_at (and page_url when the
+                # caller supplies one) via partial update.
+                update_doc = {"crawled_at": crawled_at}
+                if page_url is not None:
+                    update_doc["page_url"] = page_url
                 bulk_body.append({"update": {"_index": INDEX_NAME, "_id": doc_id}})
-                bulk_body.append({"doc": {"crawled_at": crawled_at}})
+                bulk_body.append({"doc": update_doc})
                 continue
 
         if embeddings is not None and i < len(embeddings):
@@ -381,7 +392,9 @@ def index_document(url, port, title, crawled_at, service_nickname, content_type,
             "last_changed_at": crawled_at,
             "service_nickname": service_nickname,
             "content_type": content_type,
+            "page_url": page_url,
             "text": chunk,
+            "full_text": full_text,
             "embedding": embedding,
             "vectorized": vectorized,
             "source_type": source_type,
@@ -397,41 +410,48 @@ def index_document(url, port, title, crawled_at, service_nickname, content_type,
     return _bulk_with_retry(client, bulk_body, context=url)
 
 
-def vector_search(query_embedding, k=10, client=None):
+def vector_search(query_embedding, k=10, client=None, content_type_prefix=None):
     """
     Input: query_embedding - list of floats (length EMBEDDING_DIM);
            k - max results to return (default 10);
-           client - optional OpenSearch client
+           client - optional OpenSearch client;
+           content_type_prefix - optional str, restricts hits to documents whose
+                                 content_type keyword starts with this prefix
     Output: list of hit dicts (each contains _source fields and _score)
     Details:
         Runs a k-NN query against the embedding field using cosine similarity.
         The index must have been created with knn=true and the embedding field
         typed as knn_vector. Only documents with vectorized=true will have a
-        non-null embedding and participate in the ranking.
+        non-null embedding and participate in the ranking. When
+        content_type_prefix is set (e.g. "image/"), the prefix filter runs as
+        part of the k-NN clause so it does not change the k the engine returns.
     """
     if client is None:
         client = get_client()
 
+    knn = {
+        "embedding": {
+            "vector": query_embedding,
+            "k": k,
+        }
+    }
+    if content_type_prefix:
+        knn["filter"] = {"prefix": {"content_type": content_type_prefix}}
+
     body = {
         "size": k,
-        "query": {
-            "knn": {
-                "embedding": {
-                    "vector": query_embedding,
-                    "k": k,
-                }
-            }
-        },
+        "query": {"knn": knn},
     }
 
     response = client.search(index=INDEX_NAME, body=body)
     return response["hits"]["hits"]
 
 
-def bm25_search(query, k=10, client=None):
+def bm25_search(query, k=10, client=None, content_type=None):
     """
     Input: query - search string; k - max results to return (default 10);
-           client - optional OpenSearch client
+           client - optional OpenSearch client;
+           content_type - exact content_type to keep, or None for every document
     Output: list of hit dicts (each contains _source fields and _score)
     Details:
         Runs a multi_match best_fields query across `text` and `title` (title
@@ -471,8 +491,92 @@ def bm25_search(query, k=10, client=None):
         },
     }
 
+    if content_type:
+        body["query"]["bool"]["filter"] = [{"term": {"content_type": content_type}}]
+
     response = client.search(index=INDEX_NAME, body=body)
     return response["hits"]["hits"]
+
+
+def execute_bm25(search_q, page, page_size=10, *,
+                 highlight_tags=None, filter_services=None,
+                 sort="relevance", client=None):
+    """
+    Input:
+        search_q        - str, query to send to OpenSearch (already preprocessed)
+        page            - int, 1-indexed page number
+        page_size       - int, results per page (default 10)
+        highlight_tags  - tuple (pre, post) or None for plain-text snippets
+        filter_services - list[str] | None, service_nickname filter
+        sort            - str, one of 'relevance', 'date_desc', 'date_asc'
+        client          - optional OpenSearch client (injectable for tests)
+    Output:
+        tuple (took_ms, total, page_count, hits, sources)
+            took_ms    - int, milliseconds reported by OpenSearch
+            total      - int, distinct matching pages (post-collapse)
+            page_count - int, number of pages
+            hits       - list of raw OpenSearch hit dicts
+            sources    - list of {name, n} service facet dicts
+    Details:
+        Builds the dork-aware BM25 body, runs it, and translates the response
+        into the tuple search.execute_bm25 returns. Lives here so the service
+        layer can delegate to the configured backend without knowing the query
+        DSL. bm25_body_with_dorks is imported lazily: services/search.py imports
+        the backend selector, and a module-level import would cycle.
+    """
+    from flask_app.services.search import bm25_body_with_dorks
+
+    if client is None:
+        client = get_client()
+
+    body = bm25_body_with_dorks(
+        search_q, page=page, page_size=page_size,
+        highlight_tags=highlight_tags,
+        filter_services=filter_services,
+        sort=sort,
+    )
+    resp = client.search(index=INDEX_NAME, body=body)
+    took_ms = resp.get("took", 0)
+    # hits.total counts raw per-chunk matches, not the collapsed (distinct
+    # url) result set _base_bm25_body `collapse` actually returns. The
+    # distinct_urls cardinality agg gives the count that matches what
+    # pagination will show. Falls back to the raw count when the agg is
+    # absent (e.g. older/minimal test mocks) rather than crashing.
+    total = resp.get("aggregations", {}).get("distinct_urls", {}).get("value")
+    if total is None:
+        total = resp["hits"]["total"]["value"]
+    page_count = max(1, math.ceil(total / page_size))
+    hits = resp["hits"]["hits"]
+    buckets = resp.get("aggregations", {}).get("by_service", {}).get("buckets", [])
+    # Same pre-/post-collapse mismatch as `total` above: doc_count is the raw
+    # per-chunk count for that service, not the distinct-page count. Prefer
+    # the nested distinct_urls cardinality sub-agg. Fall back to doc_count
+    # when it is absent (older/minimal test mocks) rather than crashing.
+    sources = [
+        {"name": b["key"], "n": b.get("distinct_urls", {}).get("value", b["doc_count"])}
+        for b in buckets
+    ]
+    return took_ms, total, page_count, hits, sources
+
+
+def count_bm25(query, client=None, content_type=None):
+    """
+    Input: query - search string; client - optional OpenSearch client;
+           content_type - exact content_type filter, or None for all
+    Output: int - matching document count
+    Details:
+        Mirrors the Meili helper so the tab strip gets both totals from
+        whichever backend is configured.
+    """
+    if client is None:
+        client = get_client()
+    bool_q = {
+        "must": [{"multi_match": {"query": query, "fields": ["title^2", "text"]}}],
+    }
+    if content_type:
+        bool_q["filter"] = [{"term": {"content_type": content_type}}]
+    resp = client.count(index=INDEX_NAME, body={"query": {"bool": bool_q}})
+    return int(resp.get("count", 0))
 
 
 def get_unvectorized(search_after=None, page_size=100, client=None):
@@ -511,16 +615,29 @@ def get_unvectorized(search_after=None, page_size=100, client=None):
 def wipe_index(client=None):
     """
     Input: client - optional OpenSearch client
-    Output: dict - OpenSearch delete-by-query response (includes 'deleted' count)
+    Output: dict with 'deleted' (document count before the drop), 'recreated'
+            (True), and 'index' (the create_index response)
     Details:
-        Deletes all documents from the shse_pages index using a match_all query.
-        The index itself is preserved; only its documents are removed.
+        Deletes the shse_pages index outright and recreates it from INDEX_BODY.
+        Deleting the index, rather than a delete-by-query, is required when the
+        mapping or the knn_vector dimension changes: those settings are fixed
+        at creation time and removing documents leaves them untouched.
     """
     if client is None:
         client = get_client()
 
-    body = {"query": {"match_all": {}}}
-    return client.delete_by_query(index=INDEX_NAME, body=body, params={"conflicts": "proceed"})
+    deleted = 0
+    try:
+        deleted = client.count(index=INDEX_NAME).get("count", 0)
+    except Exception:
+        logger.warning(
+            "wipe_index: could not count documents before dropping %s",
+            INDEX_NAME, exc_info=True,
+        )
+
+    client.indices.delete(index=INDEX_NAME, ignore=[404])
+    created = create_index(client=client)
+    return {"deleted": deleted, "recreated": True, "index": created}
 
 
 def delete_by_nickname(service_nickname, client=None):
@@ -539,6 +656,36 @@ def delete_by_nickname(service_nickname, client=None):
         "query": {
             "term": {
                 "service_nickname": service_nickname,
+            }
+        }
+    }
+
+    return client.delete_by_query(index=INDEX_NAME, body=body, params={"conflicts": "proceed"})
+
+
+def delete_urls(service_nickname, urls, client=None):
+    """
+    Input: service_nickname - keyword value identifying the target;
+           urls - URL strings the caller proved gone;
+           client - optional OpenSearch client
+    Output: dict - delete-by-query response, or None for an empty list
+    Details:
+        Deletes only documents whose url is in the given list, so pages that
+        were merely skipped (304 or unchanged) stay in the index.
+    """
+    urls = [u for u in urls if u]
+    if not urls:
+        return None
+    if client is None:
+        client = get_client()
+
+    body = {
+        "query": {
+            "bool": {
+                "must": [
+                    {"term": {"service_nickname": service_nickname}},
+                    {"terms": {"url": urls}},
+                ]
             }
         }
     }

@@ -5,14 +5,15 @@ Email: eyeclept@pm.me
 
 Description:
     LLM API client. Two roles:
-      1. Embedding model (e.g. nomic-embed-text). Called during indexing
+      1. Embedding model (qwen3-vl-embedding-2b). Called during indexing
          and deferred vectorization.
-      2. Generative model (e.g. llama3, mistral). Called at query time
+      2. Generative model (lfm3-1.7b). Called at query time
          for AI summary generation (RAG).
-    Uses a single standard LLM API HTTP endpoint (LLM_API_BASE).
-    Falls back when the LLM API is unreachable.
+    Uses a single OpenAI-compatible HTTP endpoint (LLM_API_BASE), typically
+    LiteLLM. Falls back when the LLM API is unreachable.
 """
 # Imports
+import base64
 import logging
 import os
 import threading
@@ -34,6 +35,8 @@ _TIMEOUT = 30
 # instead of blocking the whole _TIMEOUT. The read phase keeps _TIMEOUT so real
 # (slow) generation still completes. Used as a (connect, read) tuple.
 _CONNECT_TIMEOUT = 3
+_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+
 _cpu_model = None
 _cpu_model_lock = threading.Lock()
 
@@ -94,6 +97,20 @@ def _parse_retry_after(value):
         return None
 
 
+def _llm_request_headers():
+    """
+    Input: none (reads Config.LLM_API_KEY)
+    Output: dict of HTTP headers, or None when no key is set
+    Details:
+        LiteLLM requires a Bearer virtual key. Ollama-compatible backends
+        ignore the header. Empty key omits Authorization.
+    """
+    key = getattr(_Config, "LLM_API_KEY", None)
+    if not isinstance(key, str) or not key.strip():
+        return None
+    return {"Authorization": f"Bearer {key.strip()}"}
+
+
 def _post_respecting_429(requester, url, payload, timeout):
     """
     Input:
@@ -113,7 +130,11 @@ def _post_respecting_429(requester, url, payload, timeout):
         returned as-is for the caller's existing raise_for_status()/except
         Exception handling to degrade gracefully.
     """
-    resp = requester.post(url, json=payload, timeout=timeout)
+    headers = _llm_request_headers()
+    post_kw = {"json": payload, "timeout": timeout}
+    if headers:
+        post_kw["headers"] = headers
+    resp = requester.post(url, **post_kw)
     if resp.status_code != 429:
         return resp
     wait_s = _parse_retry_after(resp.headers.get("Retry-After"))
@@ -124,7 +145,7 @@ def _post_respecting_429(requester, url, payload, timeout):
         "LLM API at %s returned 429 (GPU busy) — retrying once after %.1fs", url, wait_s,
     )
     time.sleep(wait_s)
-    return requester.post(url, json=payload, timeout=timeout)
+    return requester.post(url, **post_kw)
 
 
 
@@ -193,8 +214,12 @@ def is_llm_available(session=None):
         if now - _llm_avail_cache["checked_at"] < _LLM_AVAIL_TTL:
             return bool(_llm_avail_cache["available"])
         try:
+            get_kw = {"timeout": 2}
+            headers = _llm_request_headers()
+            if headers:
+                get_kw["headers"] = headers
             r = (session or requests).get(
-                f"{_LLM_API_BASE}/models", timeout=2
+                f"{_LLM_API_BASE}/models", **get_kw
             )
             available = r.ok
         except Exception:
@@ -232,6 +257,142 @@ def get_embedding(text, session=None):
     except Exception:
         logger.warning("get_embedding failed", exc_info=True)
         return None
+
+
+def get_image_embedding(image_bytes, mime, session=None):
+    """
+    Input:
+        image_bytes - bytes, raw image content
+        mime        - str, image MIME type (e.g. image/png)
+        session     - optional requests.Session for injection in tests
+    Output:
+        list[float] embedding vector, or None if the LLM API is unreachable
+    Details:
+        POSTs a Data URI to {LLM_API_BASE}/embeddings using LLM_EMBED_MODEL.
+        Returns None (no exception) when the image is empty, the endpoint is
+        unreachable, or the body contains an error field.
+    """
+    if not image_bytes:
+        logger.warning("get_image_embedding: empty image bytes")
+        return None
+    requester = session or requests
+    url = f"{_LLM_API_BASE}/embeddings"
+    try:
+        data_uri = (
+            "data:"
+            + (mime or "application/octet-stream")
+            + ";base64,"
+            + base64.b64encode(image_bytes).decode("ascii")
+        )
+        payload = {"model": _LLM_EMBED_MODEL, "input": data_uri}
+        resp = _post_respecting_429(
+            requester, url, payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT)
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if "error" in data:
+            logger.warning(
+                "LLM image embedding API returned error: %s", data.get("error")
+            )
+            return None
+        return data["data"][0]["embedding"]
+    except Exception:
+        logger.warning("get_image_embedding failed", exc_info=True)
+        return None
+
+
+def describe_image(image_bytes, mime, session=None):
+    """
+    Input:
+        image_bytes - bytes, raw image content
+        mime        - str, image MIME type
+        session     - optional requests.Session for injection in tests
+    Output:
+        str description, or None when the image is empty or the API fails
+    Details:
+        POSTs one image to {LLM_API_BASE}/chat/completions with CAPTION_MODEL
+        and asks for a search-oriented description: objects, setting, and any
+        visible text. The description becomes the image document's text, so
+        keyword search can find the image and screen readers get a label.
+    """
+    if not image_bytes:
+        logger.warning("describe_image: empty image bytes")
+        return None
+    requester = session or requests
+    url = f"{_LLM_API_BASE}/chat/completions"
+    try:
+        data_uri = (
+            "data:"
+            + (mime or "image/png")
+            + ";base64,"
+            + base64.b64encode(image_bytes).decode("ascii")
+        )
+        payload = {
+            "model": _Config.CAPTION_MODEL,
+            "max_tokens": 160,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": (
+                        "Describe this image for a search index and for a "
+                        "screen reader. Name the main objects, the setting, "
+                        "colours, and any visible text. One or two sentences."
+                    )},
+                    {"type": "image_url", "image_url": {"url": data_uri}},
+                ],
+            }],
+        }
+        resp = _post_respecting_429(
+            requester, url, payload, timeout=(_CONNECT_TIMEOUT, _TIMEOUT)
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if "error" in data:
+            logger.warning("LLM describe_image returned error: %s", data.get("error"))
+            return None
+        text = data["choices"][0]["message"]["content"]
+        return text.strip() if isinstance(text, str) and text.strip() else None
+    except Exception:
+        logger.warning("describe_image failed", exc_info=True)
+        return None
+
+
+def get_image_embedding_from_url(url, session=None):
+    """
+    Input:
+        url     - str, HTTP(S) URL of the image
+        session - optional requests.Session for injection in tests
+    Output:
+        list[float] embedding vector, or None if fetch or embed fails
+    Details:
+        GETs the URL, checks Content-Type is image/*, then embeds the bytes.
+        Rejects empty bodies and bodies larger than _IMAGE_MAX_BYTES.
+        Returns None (no exception) on fetch, type, size, or embed failure.
+    """
+    requester = session or requests
+    try:
+        resp = requester.get(url, timeout=(_CONNECT_TIMEOUT, _TIMEOUT))
+        resp.raise_for_status()
+    except Exception:
+        logger.warning(
+            "get_image_embedding_from_url: GET failed for %s", url, exc_info=True
+        )
+        return None
+    mime = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if not mime.startswith("image/"):
+        logger.warning(
+            "get_image_embedding_from_url: non-image Content-Type %s for %s",
+            mime,
+            url,
+        )
+        return None
+    content = resp.content
+    if not content or len(content) > _IMAGE_MAX_BYTES:
+        logger.warning(
+            "get_image_embedding_from_url: empty or oversized body for %s", url
+        )
+        return None
+    return get_image_embedding(content, mime, session=session)
 
 
 def get_embeddings_batch(texts, session=None):
@@ -318,6 +479,21 @@ def get_cpu_embedding(text):
         return None
 
 
+def _record_chat(ok, detail):
+    """
+    Input: ok - bool; detail - short text
+    Output: None
+    Details:
+        Records the last chat-model outcome for the admin panel. Import is
+        local so llm.py keeps no import cycle with the status store.
+    """
+    try:
+        from flask_app.services import llm_status
+        llm_status.record("chat", ok, detail)
+    except Exception:
+        logger.warning("could not record chat status", exc_info=True)
+
+
 def generate_summary(context_chunks, query, session=None, db_session=None):
     """
     Input:
@@ -346,10 +522,13 @@ def generate_summary(context_chunks, query, session=None, db_session=None):
         data = resp.json()
         if "error" in data:
             logger.warning("LLM generate_summary API returned error: %s", data.get("error"))
+            _record_chat(False, "AI summary returned an error")
             return None
+        _record_chat(True, "AI summary answered")
         return data["choices"][0]["message"]["content"]
     except Exception:
         logger.warning("generate_summary failed", exc_info=True)
+        _record_chat(False, "AI summary request failed")
         return None
 
 
@@ -443,6 +622,7 @@ def generate_keywords(query, context_chunks, session=None):
         data = resp.json()
         if "error" in data:
             logger.warning("LLM generate_keywords API returned error: %s", data.get("error"))
+            _record_chat(False, "suggested searches returned an error")
             return []
         raw = data["choices"][0]["message"]["content"]
         seen = set()
@@ -454,9 +634,11 @@ def generate_keywords(query, context_chunks, session=None):
                 chips.append(term)
             if len(chips) >= 6:
                 break
+        _record_chat(True, "suggested searches answered")
         return chips
     except Exception:
         logger.warning("generate_keywords failed", exc_info=True)
+        _record_chat(False, "suggested searches request failed")
         return []
 
 

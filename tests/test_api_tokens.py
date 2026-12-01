@@ -341,7 +341,7 @@ def test_post_targets_creates_target_and_returns_201(client, app, admin_token):
 def test_post_targets_crawl_returns_202_and_dispatches(client, app, admin_token):
     """
     Input: POST /api/v1/targets/<id>/crawl with valid admin token
-    Output: 202 JSON {"ok": true}; celery task dispatched (mocked)
+    Output: 202 JSON {"ok": true}; Huey task dispatched (mocked)
     """
     from flask_app.models.crawler_target import CrawlerTarget
     _, raw = admin_token
@@ -356,7 +356,7 @@ def test_post_targets_crawl_returns_202_and_dispatches(client, app, admin_token)
     mock_result.id = "fake-task-id-999"
 
     with patch("flask_app.routes.api.login_user"), \
-         patch("celery_worker.tasks.crawl.crawl_target") as mock_task:
+         patch("celery_worker.tasks.harvest.crawl_target") as mock_task:
         mock_task.delay.return_value = mock_result
         with app.app_context():
             r = client.post(

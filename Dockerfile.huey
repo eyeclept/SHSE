@@ -1,0 +1,13 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY flask_app/ flask_app/
+COPY celery_worker/ celery_worker/
+
+# Three worker threads pick from one queue. Discovery, indexing, and
+# vectorization are separate tasks, so one slow call occupies one worker.
+CMD ["huey_consumer", "celery_worker.consumer.huey", "-w", "3"]

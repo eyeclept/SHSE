@@ -1,13 +1,11 @@
-Point Laya client at Ollama through GpuBroker-Proxy
+SHSE update
 
-## Done
-- Send POST /v1/systemone with model laya to GpuBroker-Proxy :11434.
-- Update config defaults, config.ini.example, SETUP.md, and tests.
+This release adds the Meilisearch index backend, the staged crawler, and
+image search with captions. The application now uses the LiteLLM client
+for all model calls. The legacy OpenSearch path, the Nutch client, and the
+Laya client are removed.
 
-## Decisions
-- Keep the SHSE 3 s fail-fast read timeout. A cold Ollama load can miss it; rank_cards then keeps default card order.
-- Do not deploy SHSE. Local gitignored config.ini already uses :11434 for the later App VM deploy.
-- Error handling: no except blocks added.
-
-## Next
-- Deploy SHSE on the App VM with [laya] api_base http://172.27.72.16:11434.
+The worker runs on Huey. The web interface adds an LLM status panel, a
+target editor, job progress, and semantic image results. Tests cover the
+crawler, the index backend, image search, model status, and the weather
+cards.

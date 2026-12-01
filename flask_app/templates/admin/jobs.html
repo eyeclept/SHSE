@@ -5,7 +5,7 @@
     GET  /admin/jobs                       → render full page
     GET  /admin/jobs/_table                → HTMX partial; returns just <tbody>
                                              so polling doesn't reflow header
-    POST /admin/jobs/<id>/cancel           → revoke Celery task
+    POST /admin/jobs/<id>/cancel           → revoke Huey task
     GET  /admin/jobs/<id>                  → job detail (logs, stack trace)
 
   Polling: <table tbody> hx-trigger="every 2s" hx-swap="outerHTML".

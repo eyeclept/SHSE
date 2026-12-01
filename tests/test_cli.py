@@ -212,7 +212,7 @@ def test_cmd_crawl_dispatches_task(capsys, cli_app):
 
     with patch("cli._load_env"), \
          patch("cli._get_app", return_value=(app, db)), \
-         patch("celery_worker.tasks.crawl.crawl_target") as mock_task:
+         patch("celery_worker.tasks.harvest.crawl_target") as mock_task:
         mock_task.delay.return_value = mock_result
         cmd_crawl(_args(nickname="blog"))
 
@@ -250,7 +250,7 @@ def test_cmd_crawl_all_dispatches(capsys):
     mock_result.id = "task-xyz"
 
     with patch("cli._load_env"), \
-         patch("celery_worker.tasks.crawl.crawl_all") as mock_task:
+         patch("celery_worker.tasks.harvest.crawl_all") as mock_task:
         mock_task.delay.return_value = mock_result
         cmd_crawl_all(_args())
 

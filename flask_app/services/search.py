@@ -11,7 +11,6 @@ Description:
 # Imports
 import hashlib
 import logging
-import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Globals
@@ -227,54 +226,35 @@ def execute_bm25(search_q, page, page_size=_PAGE_SIZE, *,
                  sort="relevance", client=None):
     """
     Input:
-        search_q        - str, query to send to OpenSearch (already preprocessed)
+        search_q        - str, query to send to the backend (already preprocessed)
         page            - int, 1-indexed page number
         page_size       - int, results per page (default _PAGE_SIZE)
         highlight_tags  - tuple (pre, post) or None for plain-text snippets
         filter_services - list[str] | None, service_nickname filter
         sort            - str, one of 'relevance', 'date_desc', 'date_asc'
-        client          - optional OpenSearch client (injectable for tests)
+        client          - optional backend client (injectable for tests)
     Output:
         tuple (took_ms, total, page_count, hits, sources)
-            took_ms    - int, milliseconds reported by OpenSearch
-            total      - int, distinct matching pages (post-collapse)
+            took_ms    - int, milliseconds reported by the backend
+            total      - int, matching pages (post-collapse where supported)
             page_count - int, number of pages
-            hits       - list of raw OpenSearch hit dicts
+            hits       - list of backend hit dicts in the OpenSearch shape
             sources    - list of {name, n} service facet dicts
     Details:
-        Raises on any OpenSearch error - callers are responsible for catching.
+        Delegates to the configured backend's execute_bm25, so the query DSL
+        and response parsing live with the store that serves them
+        (services/opensearch.py, services/meilisearch.py). Raises on backend
+        failure - callers are responsible for catching.
     """
-    from flask_app.services.opensearch import get_client as _get_client
+    from flask_app.services.index_backend import get_backend
 
-    os_client = client or _get_client()
-    body = bm25_body_with_dorks(
-        search_q, page=page, page_size=page_size,
+    return get_backend().execute_bm25(
+        search_q, page, page_size=page_size,
         highlight_tags=highlight_tags,
         filter_services=filter_services,
         sort=sort,
+        client=client,
     )
-    resp = os_client.search(index=_INDEX_NAME, body=body)
-    took_ms = resp.get("took", 0)
-    # hits.total counts raw per-chunk matches, not the collapsed (distinct
-    # url) result set _base_bm25_body `collapse` actually returns. The
-    # distinct_urls cardinality agg gives the count that matches what
-    # pagination will show. Falls back to the raw count when the agg is
-    # absent (e.g. older/minimal test mocks) rather than crashing.
-    total = resp.get("aggregations", {}).get("distinct_urls", {}).get("value")
-    if total is None:
-        total = resp["hits"]["total"]["value"]
-    page_count = max(1, math.ceil(total / page_size))
-    hits = resp["hits"]["hits"]
-    buckets = resp.get("aggregations", {}).get("by_service", {}).get("buckets", [])
-    # Same pre-/post-collapse mismatch as `total` above: doc_count is the raw
-    # per-chunk count for that service, not the distinct-page count. Prefer
-    # the nested distinct_urls cardinality sub-agg. Fall back to doc_count
-    # when it is absent (older/minimal test mocks) rather than crashing.
-    sources = [
-        {"name": b["key"], "n": b.get("distinct_urls", {}).get("value", b["doc_count"])}
-        for b in buckets
-    ]
-    return took_ms, total, page_count, hits, sources
 
 
 _STOP_WORDS = {
@@ -333,17 +313,18 @@ def get_vector_hits(q, os_client=None, llm_session=None):
             embedding_available - bool, False when embedding model was unreachable
     Details:
         Embeds the query and runs a k-NN vector search. Two-tier embedding:
-        1. LLM API (get_embedding) - fast, GPU-backed.
-        2. CPU fallback (get_cpu_embedding, sentence-transformers) - slower but
-           produces compatible 768-d vectors so vector search remains accurate.
+        1. LLM API (get_embedding) - GPU-backed, 2048-d qwen3-vl-embedding-2b.
+        2. CPU fallback (get_cpu_embedding, nomic 768-d) - dim-incompatible
+           with the current index. Leave cpu_fallback false.
         Returns ([], False) when both embedding paths fail.
         Returns embedding_available=True whenever real vector hits are returned
         (regardless of which embedding tier was used).
     """
     from flask_app.services.llm import get_embedding, get_cpu_embedding
-    from flask_app.services.opensearch import vector_search, get_client
+    from flask_app.services.index_backend import get_backend
 
-    client = os_client or get_client()
+    backend = get_backend()
+    client = os_client or backend.get_client()
 
     embedding = get_embedding(q, session=llm_session)
     if embedding is None:
@@ -359,7 +340,7 @@ def get_vector_hits(q, os_client=None, llm_session=None):
         return [], False
 
     try:
-        raw_hits = vector_search(embedding, k=_VECTOR_K, client=client)
+        raw_hits = backend.vector_search(embedding, k=_VECTOR_K, client=client)
     except Exception:
         logger.exception("get_vector_hits: vector_search failed")
         return [], False
@@ -374,6 +355,9 @@ def get_vector_hits(q, os_client=None, llm_session=None):
             "service": src.get("service_nickname", ""),
             "url":     src.get("url", ""),
             "title":   src.get("title") or src.get("url", ""),
+            "content_type": src.get("content_type", ""),
+            "page_url": src.get("page_url") or "",
+            "is_image": str(src.get("content_type", "")).startswith("image/"),
             "snippet": text[:200],
             "context": text[:500],
         })
@@ -395,7 +379,7 @@ def get_vector_hits_cached(q, os_client=None, llm_session=None):
     """
     from flask_app.services.cache import cached_json
 
-    key = f"shse:search:vector_hits:{hashlib.sha256(q.encode()).hexdigest()[:16]}"
+    key = f"shse:search:vector_hits:v2:{hashlib.sha256(q.encode()).hexdigest()[:16]}"
 
     def _compute():
         hits, embedding_up = get_vector_hits(q, os_client=os_client, llm_session=llm_session)
@@ -422,15 +406,16 @@ def _build_ai_summary(vector_hits, q, llm_session=None, os_client=None, preproce
         XSS-safe: LLM output is escaped before being marked safe in the template.
     """
     from flask_app.services.llm import generate_summary
-    from flask_app.services.opensearch import bm25_search, get_client
+    from flask_app.services.index_backend import get_backend
     from markupsafe import escape, Markup
 
     # Augment vector hits with BM25 hits. Use expanded query when available
     # so synonym expansion improves keyword recall for any topic.
     bm25_query = preprocessed_q or q
     try:
-        client = os_client or get_client()
-        bm25_raw = bm25_search(bm25_query, k=10, client=client)
+        backend = get_backend()
+        client = os_client or backend.get_client()
+        bm25_raw = backend.bm25_search(bm25_query, k=10, client=client)
         bm25_contexts = {}
         for hit in bm25_raw:
             src = hit.get("_source", {})
@@ -537,22 +522,23 @@ def hybrid_search(query, k=10, client=None, llm_session=None):
         Falls back to BM25-only results when get_embedding() returns None
         (LLM API unavailable) rather than raising.
     """
-    from flask_app.services.opensearch import bm25_search, vector_search, get_client as _get_client
+    from flask_app.services.index_backend import get_backend
     from flask_app.services.llm import get_embedding
 
-    os_client = client or _get_client()
+    backend = get_backend()
+    os_client = client or backend.get_client()
 
     bm25_hits = []
     vec_hits = []
 
     def _run_bm25():
-        return bm25_search(query, k=k * 2, client=os_client)
+        return backend.bm25_search(query, k=k * 2, client=os_client)
 
     def _run_vector():
         emb = get_embedding(query, session=llm_session)
         if emb is None:
             return None, []
-        return emb, vector_search(emb, k=k * 2, client=os_client)
+        return emb, backend.vector_search(emb, k=k * 2, client=os_client)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         bm25_future = executor.submit(_run_bm25)

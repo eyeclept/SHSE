@@ -12,8 +12,10 @@ Description:
 # Imports
 import os
 
+import datetime
+
 import pytest
-from celery.schedules import crontab
+from huey import crontab
 from flask import Flask
 from flask_app import db
 
@@ -295,10 +297,10 @@ def test_schedule_parsing_weekly():
     Input: None
     Output: None
     Details:
-        to_beat_entry converts a weekly schedule to a crontab with the correct
+        to_huey_entry converts a weekly schedule to a crontab with the correct
         hour (2), minute (0), and day_of_week (0 = Sunday).
     """
-    from flask_app.config_parser import to_beat_entry
+    from flask_app.config_parser import to_huey_entry
 
     target = {
         "type": "service",
@@ -310,15 +312,13 @@ def test_schedule_parsing_weekly():
             "timezone": "UTC",
         },
     }
-    entry = to_beat_entry(target)
+    entry = to_huey_entry(target)
     assert entry is not None
     tab = entry["schedule"]
-    assert isinstance(tab, crontab)
-    assert 2 in tab.hour,   f"expected hour=2, got {tab.hour}"
-    assert 0 in tab.minute, f"expected minute=0, got {tab.minute}"
-    assert 0 in tab.day_of_week, f"expected day_of_week=0 (Sunday), got {tab.day_of_week}"
+    assert tab(datetime.datetime(2026, 1, 4, 2, 0)), "expected Sunday 02:00 to fire"
+    assert not tab(datetime.datetime(2026, 1, 5, 2, 0)), "expected Monday not to fire"
     assert entry["args"] == ["myblog"]
-    assert entry["task"] == "celery_worker.tasks.crawl.scheduled_crawl"
+    assert entry["task"] == "celery_worker.tasks.harvest.scheduled_crawl"
 
 
 def test_schedule_parsing_daily():
@@ -326,19 +326,18 @@ def test_schedule_parsing_daily():
     Input: None
     Output: None
     Details:
-        to_beat_entry converts a daily schedule with hour=3 and minute=30.
+        to_huey_entry converts a daily schedule with hour=3 and minute=30.
     """
-    from flask_app.config_parser import to_beat_entry
+    from flask_app.config_parser import to_huey_entry
 
     target = {
         "nickname": "myapp",
         "schedule": {"frequency": "daily", "time": "03:30"},
     }
-    entry = to_beat_entry(target)
+    entry = to_huey_entry(target)
     tab = entry["schedule"]
-    assert isinstance(tab, crontab)
-    assert 3 in tab.hour,  f"expected hour=3, got {tab.hour}"
-    assert 30 in tab.minute, f"expected minute=30, got {tab.minute}"
+    assert tab(datetime.datetime(2026, 1, 1, 3, 30))
+    assert not tab(datetime.datetime(2026, 1, 1, 3, 31))
 
 
 def test_schedule_parsing_monthly():
@@ -346,20 +345,18 @@ def test_schedule_parsing_monthly():
     Input: None
     Output: None
     Details:
-        to_beat_entry converts a monthly schedule with day_of_month=1, hour=1, minute=0.
+        to_huey_entry converts a monthly schedule to day=1, hour=1, minute=0.
     """
-    from flask_app.config_parser import to_beat_entry
+    from flask_app.config_parser import to_huey_entry
 
     target = {
         "nickname": "monthly-task",
         "schedule": {"frequency": "monthly", "day": 1, "time": "01:00"},
     }
-    entry = to_beat_entry(target)
+    entry = to_huey_entry(target)
     tab = entry["schedule"]
-    assert isinstance(tab, crontab)
-    assert 1 in tab.day_of_month, f"expected day_of_month=1, got {tab.day_of_month}"
-    assert 1 in tab.hour,         f"expected hour=1, got {tab.hour}"
-    assert 0 in tab.minute,       f"expected minute=0, got {tab.minute}"
+    assert tab(datetime.datetime(2026, 1, 1, 1, 0))
+    assert not tab(datetime.datetime(2026, 1, 2, 1, 0))
 
 
 def test_no_schedule_returns_none():
@@ -367,11 +364,11 @@ def test_no_schedule_returns_none():
     Input: None
     Output: None
     Details:
-        to_beat_entry returns None when the target has no schedule block.
+        to_huey_entry returns None when the target has no schedule block.
     """
-    from flask_app.config_parser import to_beat_entry
+    from flask_app.config_parser import to_huey_entry
 
-    assert to_beat_entry({"nickname": "x"}) is None
+    assert to_huey_entry({"nickname": "x"}) is None
 
 
 def test_persist_targets(db_session):
@@ -521,21 +518,21 @@ targets:
     assert rows[0].nickname == "keep-me"
 
 
-def test_celery_beat_entries():
+def test_huey_periodic_entries():
     """
     Input: None
     Output: None
     Details:
-        to_beat_entry returns a valid entry for every target that has a schedule.
+        to_huey_entry returns a valid entry for every target that has a schedule.
     """
-    from flask_app.config_parser import parse_config, to_beat_entry
+    from flask_app.config_parser import parse_config, to_huey_entry
 
     targets = parse_config(_FULL_YAML)
-    entries = [to_beat_entry(t) for t in targets if t.get("schedule")]
+    entries = [to_huey_entry(t) for t in targets if t.get("schedule")]
     assert len(entries) == 5
     assert all(e is not None for e in entries)
     assert all("schedule" in e for e in entries)
-    assert all(isinstance(e["schedule"], crontab) for e in entries)
+    assert all(callable(e["schedule"]) for e in entries)
 
 
 def test_parse_llm_settings_extracts_block():

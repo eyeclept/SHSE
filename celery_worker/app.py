@@ -4,15 +4,15 @@ Date:   2026
 Email: eyeclept@pm.me
 
 Description:
-    Celery application instance. Redis is the broker and result backend.
-    Beat loads crawl schedules from CrawlerTarget.schedule_yaml in MariaDB.
+    Huey application instance. Redis is the broker and result store.
+    Periodic crawl schedules load from CrawlerTarget.schedule_yaml in MariaDB.
 """
 # Imports
 import logging
 import os
 from logging.handlers import RotatingFileHandler
 
-from celery import Celery
+from huey import RedisHuey
 
 # Globals
 def _build_redis_url():
@@ -21,69 +21,48 @@ def _build_redis_url():
     port     = Config.REDIS_PORT
     password = Config.REDIS_PASSWORD
     auth     = f":{password}@" if password else ""
-    return os.environ.get("CELERY_BROKER_URL", f"redis://{auth}{host}:{port}/0")
+    return os.environ.get("REDIS_URL") or f"redis://{auth}{host}:{port}/0"
 
 _REDIS_URL = _build_redis_url()
 
 _log_dir = os.path.join(os.path.dirname(__file__), "..", "logs")
 os.makedirs(_log_dir, exist_ok=True)
 _fmt = "%(asctime)s %(levelname)s %(name)s %(message)s"
-_celery_handler = RotatingFileHandler(
-    os.path.join(_log_dir, "celery.log"), maxBytes=5 * 1024 * 1024, backupCount=3
+_worker_handler = RotatingFileHandler(
+    os.path.join(_log_dir, "huey.log"), maxBytes=5 * 1024 * 1024, backupCount=3
 )
-_celery_handler.setFormatter(logging.Formatter(_fmt))
+_worker_handler.setFormatter(logging.Formatter(_fmt))
 logging.root.setLevel(logging.INFO)
-logging.root.addHandler(_celery_handler)
+logging.root.addHandler(_worker_handler)
 
-celery = Celery(
-    "shse",
-    broker=_REDIS_URL,
-    backend=_REDIS_URL,   # store task results so job logs are readable
-    include=[
-        "celery_worker.tasks.crawl",
-        "celery_worker.tasks.index",
-        "celery_worker.tasks.vectorize",
-    ],
-)
+huey = RedisHuey("shse", url=_REDIS_URL)
 
-# RedBeat stores Beat schedules in Redis so they survive process restarts.
-# Beat runs overdue tasks on startup. It does not skip them.
-celery.conf.update(
-    beat_scheduler="redbeat.RedBeatScheduler",
-    redbeat_redis_url=_REDIS_URL,
-    # The redbeat lock TTL must be longer than beat_max_loop_interval.
-    # Beat refreshes the lock once per tick. If the TTL is shorter, the lock
-    # expires while Beat sleeps. The next tick then crashes with a lock error.
-    # 900s lock vs a 300s loop leaves a 600s refresh margin.
-    beat_max_loop_interval=300,       # seconds between scheduler ticks
-    redbeat_lock_timeout=900,         # seconds; must be > beat_max_loop_interval
-    broker_connection_retry_on_startup=True,
-    broker_connection_max_retries=None,   # retry indefinitely until broker is ready
-)
 
 
 # Functions
-def load_beat_schedule(_db_session=None):
+def load_periodic_tasks(_db_session=None):
     """
     Input:
         _db_session - injectable SQLAlchemy session (tests only); when None
                       a Flask app context is created and db.session is used
     Output: None
     Details:
-        Reads all CrawlerTarget rows from MariaDB. Calls to_beat_entry() on each.
-        Writes the result to celery.conf.beat_schedule. Skips targets with no
-        schedule_yaml. Logs failures and starts Beat with an empty schedule
-        when the database is unreachable.
+        Reads all CrawlerTarget rows from MariaDB. Calls to_huey_entry() on each.
+        Registers a uniquely named huey periodic task per target. The task body
+        lazy-imports scheduled_crawl so tasks register without importing
+        harvest at module load. Accepts whatever schedule object to_huey_entry
+        returns (huey crontab or compatible). Skips targets with no
+        schedule_yaml. Logs failures and continues when the database is
+        unreachable.
     """
     import yaml as _yaml
-    from flask_app.config_parser import to_beat_entry
+    from flask_app.config_parser import to_huey_entry
     from flask_app.models.crawler_target import CrawlerTarget
 
     _logger = logging.getLogger(__name__)
 
     def _build(db_session):
         targets = db_session.query(CrawlerTarget).all()
-        schedule = {}
         for t in targets:
             if not t.schedule_yaml:
                 continue
@@ -91,21 +70,36 @@ def load_beat_schedule(_db_session=None):
                 sched_dict = _yaml.safe_load(t.schedule_yaml)
             except Exception:
                 _logger.warning(
-                    "load_beat_schedule: malformed schedule_yaml for target %s — skipping",
+                    "load_periodic_tasks: malformed schedule_yaml for target %s - skipping",
                     t.nickname or t.id,
                     exc_info=True,
                 )
                 continue
-            entry = to_beat_entry({
-                "type": t.target_type,
-                "nickname": t.nickname,
-                "network": t.network,
-                "schedule": sched_dict,
-            })
-            if entry:
-                key = t.nickname or t.network or str(t.id)
-                schedule[key] = entry
-        celery.conf.beat_schedule = schedule
+            try:
+                entry = to_huey_entry({
+                    "type": t.target_type,
+                    "nickname": t.nickname,
+                    "network": t.network,
+                    "schedule": sched_dict,
+                })
+            except Exception:
+                _logger.warning(
+                    "load_periodic_tasks: bad schedule for target %s - skipping",
+                    t.nickname or t.id,
+                    exc_info=True,
+                )
+                continue
+            if not entry:
+                continue
+            key = t.nickname or t.network or str(t.id)
+            task_name = f"scheduled_crawl_{key}"
+            schedule = entry["schedule"]
+            nick = entry["args"][0]
+
+            @huey.periodic_task(schedule, name=task_name)
+            def _run_scheduled_crawl(nickname=nick):
+                from celery_worker.tasks.harvest import scheduled_crawl
+                return scheduled_crawl(nickname)
 
     try:
         if _db_session is not None:
@@ -116,19 +110,19 @@ def load_beat_schedule(_db_session=None):
         with app.app_context():
             _build(db.session)
     except Exception:
-        _logger.exception("load_beat_schedule failed — Beat starts with empty schedule")
+        _logger.exception("load_periodic_tasks failed - no periodic tasks registered")
 
 
-@celery.on_after_finalize.connect
-def setup_beat_schedule(sender, **kwargs):
+@huey.on_startup()
+def _load_periodic_schedules():
     """
-    Input: Celery on_after_finalize signal
+    Input: None
     Output: None
     Details:
-        Signal hook. Loads the Beat schedule after Celery registers all tasks.
-        Has effect only when Beat is running.
+        Consumer startup hook. Registers one periodic task per scheduled
+        CrawlerTarget so schedules survive consumer restarts.
     """
-    load_beat_schedule()
+    load_periodic_tasks()
 
 
 def main():

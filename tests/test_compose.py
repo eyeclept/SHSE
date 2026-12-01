@@ -1,7 +1,7 @@
 """
 Author: Richard Baldwin
 Date:   2026
-Email: eyeclept@pm.me
+Email:  eyeclept@pm.me
 
 Description:
     Tests for Epic 2 (Docker Compose): config validity, service presence,
@@ -16,7 +16,7 @@ import yaml
 # Globals
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPOSE_FILE = os.path.join(PROJECT_ROOT, "docker-compose.yml")
-EXPECTED_SERVICES = {"redis", "flask", "celery_worker", "celery_beat", "nginx"}
+EXPECTED_SERVICES = {"redis", "flask", "huey", "nginx"}
 
 # Functions
 def test_compose_config_valid():
@@ -54,15 +54,15 @@ def test_services_have_healthchecks():
     Output: None
     Details:
         Every service with a standard probe endpoint has a healthcheck
-        defined. celery_worker and celery_beat are exempt: Celery workers expose no
-        HTTP/TCP probe. Their liveness is monitored via Redis queue depth.
+        defined. The huey consumer exposes no HTTP/TCP probe. Its liveness is
+        monitored via the admin Huey probe (Redis storage ping).
     """
     with open(COMPOSE_FILE) as f:
         compose = yaml.safe_load(f)
     services = compose.get("services", {})
-    # Celery services: no standard probe endpoint.
+    # The huey consumer: no standard probe endpoint.
     # Init containers (restart: "no"): one-shot, complete before dependents start.
-    exempt = {"celery_worker", "celery_beat", "opensearch-init", "mariadb-init"}
+    exempt = {"huey", "opensearch-init", "mariadb-init"}
     for name, svc in services.items():
         if name in exempt:
             continue

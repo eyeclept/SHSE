@@ -8,8 +8,8 @@ Description:
       1. Every card's deterministic extractor (card_extractors.py) tries
          to read that card's arguments from the query. A card is a
          candidate only if its extractor succeeds.
-      2. With one candidate, it renders. With several, Laya
-         (laya_client.rank_cards) orders them; if Laya is unavailable the
+      2. With one candidate, it renders. With several, the judge
+         (judge.rank_cards) orders them; if the judge is unavailable the
          default priority order below applies.
     The first candidate whose renderer returns a card wins.
 
@@ -22,7 +22,7 @@ Description:
 # Imports
 import logging
 
-from flask_app.services import laya_client
+from flask_app.services import judge
 from flask_app.services.calculator_cards import render_calculator_card
 from flask_app.services.card_extractors import EXTRACTORS
 from flask_app.services.datetime_cards import render_datetime_card
@@ -51,7 +51,7 @@ def build_inline_card(q: str) -> tuple:
     Input: q - raw search query string
     Output: (answer_card dict, ai_context str) or (None, None)
     Details:
-        Runs every extractor, asks Laya to order multiple candidates, then
+        Runs every extractor, asks the judge to order multiple candidates, then
         renders in that order. Extractor and renderer failures are logged
         at WARNING and skipped, never raised.
     """
@@ -73,7 +73,7 @@ def build_inline_card(q: str) -> tuple:
 
     order = list(candidates)
     if len(order) > 1:
-        order = laya_client.rank_cards(q, order) or order
+        order = judge.rank_cards(q, order) or order
 
     for name in order:
         try:

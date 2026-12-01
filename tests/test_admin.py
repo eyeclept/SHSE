@@ -99,7 +99,7 @@ def user_client(app, client):
 def _mock_health(all_up=True):
     status = "up" if all_up else "down"
     return {svc: {"status": status, "latency_ms": 5, "message": None}
-            for svc in ("opensearch", "nutch", "llm_api", "redis", "mariadb")}
+            for svc in ("opensearch", "crawler", "llm_api", "redis", "mariadb")}
 
 
 # ── Access control ────────────────────────────────────────────────────────
@@ -343,7 +343,7 @@ def test_crawl_target_button_dispatches_task(app, admin_client):
 
     mock_result = MagicMock()
     mock_result.id = "task-001"
-    with patch("celery_worker.tasks.crawl.crawl_target") as mock_task:
+    with patch("celery_worker.tasks.harvest.crawl_target") as mock_task:
         mock_task.delay.return_value = mock_result
         r = admin_client.post(f"/admin/targets/{target_id}/crawl")
 
@@ -665,3 +665,24 @@ def test_healthz_returns_ok_without_auth(client):
     r = client.get("/api/healthz")
     assert r.status_code == 200
     assert r.data == b"ok"
+
+
+def test_admin_shows_last_run_llm_status(admin_client, app):
+    """
+    Input: recorded chat and vision outcomes plus a concurrency record
+    Output: the dashboard shows each model row and the concurrency line
+    """
+    from flask_app.services import llm_status
+
+    with app.app_context():
+        llm_status.record("chat", True, "AI summary answered")
+        llm_status.record("embedding", False, "0/3 documents vectorized")
+        llm_status.record_concurrency(["vision", "embedding"], True, "caption pass")
+
+    body = admin_client.get("/admin/").get_data(as_text=True)
+
+    assert "LLM models" in body
+    assert "Chat (lfm3-1.7b)" in body
+    assert "AI summary answered" in body
+    assert "0/3 documents vectorized" in body
+    assert "vision + embedding" in body

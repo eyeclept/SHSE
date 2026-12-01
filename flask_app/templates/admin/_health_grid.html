@@ -15,11 +15,10 @@
 
 {% for key, label in [
   ('opensearch', 'OpenSearch'),
-  ('nutch',      'Nutch'),
   ('llm_api',    'LLM API'),
   ('redis',      'Redis'),
   ('mariadb',    'MariaDB'),
-  ('celery',     'Celery workers'),
+  ('huey',       'Huey consumer'),
 ] %}
   {% set s = health.get(key, {'status': 'unknown', 'latency_ms': None, 'message': None}) %}
   {% set color, soft, text = _palette[s.status] %}

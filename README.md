@@ -2,23 +2,27 @@
 
 SHSE indexes and searches pages on your private network. It does not search the public web.
 
-The stack is Flask, Celery, OpenSearch, MariaDB, Redis, and Nginx. An optional OpenAI-compatible LLM endpoint adds embeddings, AI summaries, query rewrite, and translation.
+The stack is Flask, Huey, an index backend (OpenSearch by default), MariaDB, Redis, and Nginx. An optional OpenAI-compatible LLM gateway (LiteLLM) adds embeddings, AI summaries, query rewrite, translation, and card ranking.
 
-Admins define crawl targets in YAML or the admin UI. Celery Beat runs scheduled crawls. Users search from the web UI, the JSON API, or the `shse` remote CLI.
+Admins define crawl targets in YAML or the admin UI. The Huey consumer runs scheduled crawls on crontab entries read from the target rows. Users search from the web UI, the JSON API, or the `shse` remote CLI.
 
 See [SETUP.md](SETUP.md) for install steps. See [STATE_OF_THE_PROGRAM.md](STATE_OF_THE_PROGRAM.md) for done work and remaining work.
 
 ## Search
 
-- BM25 multi-field retrieval in OpenSearch. OpenSearch boosts the title field. Fuzziness is `AUTO`.
+- BM25 multi-field retrieval. The backend boosts the title field. Fuzziness is `AUTO`.
 - Hybrid search fuses BM25 and vector hits with Reciprocal Rank Fusion (k=60).
 - BM25 results render first. Vector hits and keyword chips load over HTMX.
 - Optional query rewriter turns long questions into short search terms.
 - Dork operators: `site:`, `inurl:`, `intitle:`, `filetype:`, `"exact phrase"`, `-exclude`.
 - Filters: service name and content type. Sort: relevance, newest, oldest.
 - Query prep: preamble strip, normalize, stopwords, synonym expand from `config/synonyms.yaml`.
+- Image tab: embed the text query and k-NN over `image/*` docs.
+- Reverse image: `GET /search?image_url=` or POST a file field named `image` (max 5 MiB).
 
-If the LLM endpoint is down, search falls back to BM25. No error page.
+If the LLM endpoint is down, text search falls back to BM25. No error page.
+
+Set `[search] backend` in `config.ini` (`opensearch` or `meilisearch`). Callers use `flask_app.services.index_backend.get_backend()`. Both backends are implemented over plain HTTP; Meilisearch needs its `[meilisearch]` host/port and `MEILI_MASTER_KEY` in `.env`.
 
 ## Answer cards
 
@@ -33,13 +37,15 @@ A matching card can appear above BM25 results. Card text is also sent to the AI 
 | Unit converter | `25 km to miles` | Built-in factor table |
 | Translation | `translate dog to French` | LLM translate model |
 
-Each card has a deterministic extractor in `flask_app/services/card_extractors.py`. A card shows only when its extractor reads every part of the query. When two extractors match, the Laya service orders them. Without Laya, the dispatcher uses a fixed order.
+Each card has a deterministic extractor in `flask_app/services/card_extractors.py`. A card shows only when its extractor reads every part of the query. When two extractors match, the judge model (`[llm] judge_model`, default `d1-mini`) orders them. Without the judge, the dispatcher uses a fixed order.
 
 ## Crawling
 
-Celery workers run a same-host BFS in `flask_app/services/nutch.py`. They fetch HTML with `requests`. They do not drive Nutch REST jobs.
+The Huey consumer runs a same-host BFS in `flask_app/services/crawler.py`. It fetches HTML with `requests`. The Apache Nutch container and its REST server are retired, so no JVM runs.
 
 The design rule is public content only. SHSE indexes pages an unauthenticated visitor can see. It does not crawl authenticated or private surfaces.
+
+Same-host `<img>` tags become index docs (`content_type` `image/*`, `page_url` is the HTML page). Cap is 20 images per page. They are not BFS nodes.
 
 Other ingest types:
 
@@ -48,9 +54,9 @@ Other ingest types:
 - `feed`: RSS, Atom, or ActivityPub
 - `api-push`: a Python adapter under `flask_app/adapters/`
 
-Text is split into chunks of about 800 words. The indexer skips unchanged chunks by content hash. After a crawl, it deletes docs for that nickname whose `crawled_at` is older than the run start. A vectorize job then backfills embeddings when an LLM is configured. Incremental crawl resumes from a saved frontier.
+Text is split into chunks of about 800 words. The indexer skips unchanged chunks by content hash. After a crawl, it deletes docs for that nickname whose `crawled_at` is older than the run start. A vectorize job then backfills embeddings when an LLM is configured. Incremental crawl resumes queued URLs in SQLite (`data/crawler.sqlite`).
 
-Default depth is 2 hops. Default URL cap is 500 per run (`config.ini [nutch]`). See [STATE_OF_THE_PROGRAM.md](STATE_OF_THE_PROGRAM.md) for coverage limits.
+Default depth is 2 hops. Default URL cap is 500 per run (`config.ini [crawler]`). Depth `-1` means no hop cap; `max_urls` still applies. See [STATE_OF_THE_PROGRAM.md](STATE_OF_THE_PROGRAM.md) for coverage limits.
 
 ## Auth and roles
 
@@ -88,6 +94,8 @@ python cli.py jobs
 python cli.py reset-admin-password admin
 ```
 
+`cli.py wipe-index --yes` deletes `shse_pages` and recreates it from the current mapping (2048-d k-NN).
+
 ## JSON API
 
 `GET /api/search` accepts `q`, `page`, `tab`, repeatable `filter_service`, and `sort` (`relevance` / `newest` / `oldest`).
@@ -102,31 +110,36 @@ API tokens authenticate the `/api/v1/*` routes used by `shse_cli`. The search JS
 
 ```mermaid
 graph TD
-    User([Browser]) -->|HTTPS 8443| Nginx
+    User([Browser]) -->|HTTPS| Nginx
     Nginx -->|proxy| Flask["Flask UI + API"]
     Flask --> MariaDB[(MariaDB)]
-    Flask --> OpenSearch[(OpenSearch)]
+    Flask --> Index["Index backend"]
     Flask --> Redis[(Redis broker)]
-    Redis --> Worker[Celery worker]
-    Redis --> Beat[Celery Beat]
+    Redis --> Worker["Huey consumer (-w 1)"]
     Worker -->|BFS fetch| Targets[HTTP targets]
-    Worker --> OpenSearch
-    Flask -->|optional| LLM[OpenAI-compatible LLM]
+    Worker --> Index
+    Flask -->|optional| LLM[LiteLLM]
     Worker -->|embed| LLM
 ```
 
 | Service | Role | Required |
 |---|---|---|
-| OpenSearch | BM25 index and vectors | Yes |
+| Index backend | BM25 and 2048-d vectors. OpenSearch or Meilisearch (`[search] backend`) | Yes |
 | MariaDB | Users, history, targets, jobs | Yes |
-| Redis | Celery broker and redbeat state | Yes |
-| Flask + Celery | UI, API, crawls, schedules | Yes |
+| Redis | Huey broker | Yes |
+| Flask + Huey consumer | UI, API, crawls, schedules | Yes |
 | Nginx | TLS and `/admin` auth_request | Recommended |
-| LLM API | Embeddings, summaries, rewrite, translate | No |
-| MCP server | `search_lab` tool on port 8765 | No |
-| Laya service | Orders answer cards when two match | No |
+| LiteLLM | Embeddings, summaries, rewrite, translate, judge | No |
+| Judge model | Orders answer cards when two match (`[llm] judge_*`) | No |
+| Mailpit | Dev SMTP for password-reset tests | No |
 
-An Apache Nutch container still starts in Compose and is health-checked. Crawl code does not call it.
+Default LLM aliases on LiteLLM (`[llm] api_base`, `LLM_API_KEY`):
+
+| Role | Alias |
+|---|---|
+| Embed | `qwen3-vl-embedding-2b` (2048-d, text and data-URI images) |
+| Chat / rewrite / translate | `lfm3-1.7b` |
+| Card judge | `d1-mini` (`POST /v1/systemone`) |
 
 ## Hardware
 
@@ -134,16 +147,32 @@ Figures below are idle `docker stats` from an earlier deploy. Re-check before yo
 
 | Piece | Idle RAM |
 |---|---|
-| Flask + worker + beat + Nginx | about 500 MiB |
+| Flask + Huey consumer + Nginx | about 500 MiB |
 | OpenSearch (heap `-Xms1g -Xmx1g`) | about 1.7 GiB |
-| MariaDB + Redis + Nutch container | about 400 MiB |
+| MariaDB + Redis | about 400 MiB |
 | BM25-only total | about 2.6 GiB |
 
-LLM VRAM is one generative model plus `nomic-embed-text` (about 270 MiB). Peak with granite4.1:8b is about 5.5 GiB. Ollama unloads idle models after about 5 minutes.
+LLM VRAM is `lfm3-1.7b` plus `qwen3-vl-embedding-2b` through LiteLLM on port 4000. Set `LLM_API_KEY` in `.env`. The index mapping is 2048-d.
 
-CPU embedding fallback needs `requirements-cpu-fallback.txt` and `[llm] cpu_fallback = true`. That path pulls sentence-transformers and PyTorch.
+CPU embedding fallback needs `requirements-cpu-fallback.txt` and `[llm] cpu_fallback = true`. That path is nomic 768-d and does not match the 2048-d index.
 
-You can split the stack across two VMs. App VM: Flask, Celery, Nginx. Services VM: OpenSearch, MariaDB, Redis, Nutch, Mailpit.
+You can split the stack across two VMs. App VM: Flask, Huey consumer, Nginx. Services VM: OpenSearch, MariaDB, Redis, Mailpit.
+
+## Lighter substitutes
+
+OpenSearch is the large idle process. `get_backend()` is the swap point.
+
+| Current | Lighter option | What you keep | Cost |
+|---|---|---|---|
+| OpenSearch | Meilisearch hybrid (BM25 + vectors) | One process, often hundreds of MiB RAM | Implemented in `meilisearch.py`. Same 2048-d vectors from LiteLLM. |
+| OpenSearch | Typesense | Similar to Meilisearch | New module. Do not let Typesense embed if LiteLLM already does. |
+| OpenSearch | Qdrant + Meilisearch | Qdrant for k-NN, Meilisearch for BM25 | Two services. RRF already lives in `search.py`. |
+| OpenSearch | MiniSearch (JS) | None of this stack | In-process BM25 for browser/Node. No k-NN. Do not use it as the SHSE index. |
+| Mailpit | Remove it | Production SMTP or no password-reset mail | Keep only if you test email locally. |
+| MariaDB | SQLite | Single-host only | Breaks the two-VM split. Do not do this on the current deploy. |
+| Redis | Keep | Huey broker | Do not replace Redis with MiniSearch. |
+
+Quickwit and ZincSearch target logs. They are a poor fit for this k-NN + BM25 mix.
 
 ## Quick start
 

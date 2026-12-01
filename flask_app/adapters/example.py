@@ -29,7 +29,7 @@ def fetch(target):
     Details:
         Replace this implementation with real API calls to your service.
         Return an empty list to index nothing (e.g. if the API is unreachable).
-        Raise exceptions only for unrecoverable errors. The Celery task
+        Raise exceptions only for unrecoverable errors. The Huey task
         will catch them and set the CrawlJob status to 'failure'.
     """
     # Example: fetch from a hypothetical /api/content endpoint

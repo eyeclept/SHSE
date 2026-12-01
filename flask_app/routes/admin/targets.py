@@ -47,7 +47,7 @@ def _target_to_dict(t):
         "endpoint": t.endpoint or "",
         "feed_path": t.feed_path or "",
         "adapter": t.adapter or "",
-        "crawl_depth": t.crawl_depth if t.crawl_depth is not None else Config.NUTCH_DEFAULT_DEPTH,
+        "crawl_depth": t.crawl_depth if t.crawl_depth is not None else Config.CRAWLER_DEFAULT_DEPTH,
         "schedule_frequency": sched.get("frequency", ""),
         "schedule_time": sched.get("time", ""),
         "schedule_day": sched.get("day", ""),
@@ -72,10 +72,10 @@ def _form_to_target(form, existing=None):
     t.route = form.get("route", "/").strip() or "/"
     t.service = form.get("service_protocol", "http")
     t.tls_verify = form.get("tls_verify") == "on"
-    depth_raw = form.get("crawl_depth", str(Config.NUTCH_DEFAULT_DEPTH)).strip()
+    depth_raw = form.get("crawl_depth", str(Config.CRAWLER_DEFAULT_DEPTH)).strip()
     t.crawl_depth = min(
-        int(depth_raw) if depth_raw.isdigit() else Config.NUTCH_DEFAULT_DEPTH,
-        Config.NUTCH_MAX_DEPTH,
+        int(depth_raw) if depth_raw.isdigit() else Config.CRAWLER_DEFAULT_DEPTH,
+        Config.CRAWLER_MAX_DEPTH,
     )
     t.endpoint = form.get("endpoint", "").strip() or None
     t.feed_path = form.get("feed_path", "").strip() or None
@@ -120,10 +120,10 @@ def targets():
         targets=all_targets,
         editing=None,
         opensearch_up=health.get("opensearch", {}).get("status") == "up",
-        nutch_up=health.get("nutch", {}).get("status") == "up",
+        crawler_up=health.get("crawler", {}).get("status") == "up",
         llm_api_up=health.get("llm_api", {}).get("status") == "up",
-        max_crawl_depth=_Cfg.NUTCH_MAX_DEPTH,
-        default_crawl_depth=_Cfg.NUTCH_DEFAULT_DEPTH,
+        max_crawl_depth=_Cfg.CRAWLER_MAX_DEPTH,
+        default_crawl_depth=_Cfg.CRAWLER_DEFAULT_DEPTH,
     )
 
 
@@ -176,10 +176,10 @@ def edit_target(target_id):
         targets=all_targets,
         editing=_target_to_dict(t),
         opensearch_up=health.get("opensearch", {}).get("status") == "up",
-        nutch_up=health.get("nutch", {}).get("status") == "up",
+        crawler_up=health.get("crawler", {}).get("status") == "up",
         llm_api_up=health.get("llm_api", {}).get("status") == "up",
-        max_crawl_depth=_Cfg.NUTCH_MAX_DEPTH,
-        default_crawl_depth=_Cfg.NUTCH_DEFAULT_DEPTH,
+        max_crawl_depth=_Cfg.CRAWLER_MAX_DEPTH,
+        default_crawl_depth=_Cfg.CRAWLER_DEFAULT_DEPTH,
     )
 
 
@@ -212,11 +212,11 @@ def crawl_target(target_id):
     Input: target_id (URL param)
     Output: redirect to jobs page
     Details:
-        Dispatches crawl_target Celery task.
+        Dispatches crawl_target Huey task.
     """
-    from celery_worker.tasks.crawl import crawl_target as celery_crawl
+    from celery_worker.tasks.harvest import crawl_target as huey_crawl
     try:
-        celery_crawl.delay(target_id)
+        huey_crawl.delay(target_id)
         logger.info("crawl_target: target_id=%s dispatched by user_id=%s", target_id, current_user.id)
         flash(f"Crawl dispatched for target {target_id}.", "success")
     except Exception:
@@ -232,11 +232,11 @@ def reindex_target(target_id):
     Input: target_id (URL param)
     Output: redirect to jobs page
     Details:
-        Dispatches reindex_target Celery task.
+        Dispatches reindex_target Huey task.
     """
-    from celery_worker.tasks.index import reindex_target as celery_reindex
+    from celery_worker.tasks.index import reindex_target as huey_reindex
     try:
-        celery_reindex.delay(target_id)
+        huey_reindex.delay(target_id)
         flash(f"Reindex dispatched for target {target_id}.", "success")
     except Exception:
         logger.warning("Task dispatch failed — Redis unreachable", exc_info=True)

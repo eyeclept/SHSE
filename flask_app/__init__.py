@@ -157,7 +157,7 @@ def create_app():
         )
 
     # Refuse to boot outside testing when Redis is network-reachable but has no
-    # password. Redis is the Celery broker. An unauthenticated LAN-reachable
+    # password. Redis is the Huey broker. An unauthenticated LAN-reachable
     # instance lets anyone inject tasks (code execution on the worker), read the
     # cache, or flush data. A blank password is allowed only for a loopback bind
     # (development). Pair with --requirepass in docker-compose.services.yml.
@@ -167,7 +167,7 @@ def create_app():
         raise RuntimeError(
             f"REDIS_PASSWORD is empty but Redis is bound to a non-loopback host "
             f"({_redis_host!r}). An unauthenticated, network-reachable Redis is the "
-            "Celery broker — anyone on the network could inject tasks or flush data. "
+            "Huey broker — anyone on the network could inject tasks or flush data. "
             "Set a strong REDIS_PASSWORD in .env and --requirepass on the Redis "
             "container before starting."
         )
@@ -187,7 +187,7 @@ def create_app():
     app.config.setdefault("PERMANENT_SESSION_LIFETIME", timedelta(hours=24))
 
     # Attach the rotating file handler once per process. create_app() can run
-    # more than once (the test suite, or a Celery worker rebuilding its app).
+    # more than once (the test suite, or a Huey consumer rebuilding its app).
     # Without this guard each call stacked another handler on the root logger.
     # Every log line was written N times, file handles leaked, and rotation churned.
     # Log directory defaults to <repo>/logs but can be overridden with SHSE_LOG_DIR.

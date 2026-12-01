@@ -295,7 +295,7 @@ def test_create_app_refuses_passwordless_redis_on_network_host(monkeypatch):
     Input:  Config with a blank REDIS_PASSWORD and a non-loopback REDIS_HOST
     Output: create_app() raises RuntimeError before any DB work
     Details:
-        30f #9. Redis is the Celery broker. An unauthenticated, network-reachable
+        30f #9. Redis is the Huey broker. An unauthenticated, network-reachable
         instance allows task injection (worker code execution). create_app refuses
         to boot in that configuration. A valid SECRET_KEY is set so the earlier
         SECRET_KEY guard does not mask this one.
@@ -304,7 +304,7 @@ def test_create_app_refuses_passwordless_redis_on_network_host(monkeypatch):
     from flask_app.config import Config
 
     monkeypatch.setattr(Config, "SECRET_KEY", "a-strong-test-secret-value")
-    monkeypatch.setattr(Config, "REDIS_HOST", "172.27.72.57")
+    monkeypatch.setattr(Config, "REDIS_HOST", "redis.internal")
     monkeypatch.setattr(Config, "REDIS_PASSWORD", "")
     with pytest.raises(RuntimeError, match="REDIS_PASSWORD"):
         flask_app.create_app()

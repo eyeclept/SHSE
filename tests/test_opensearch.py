@@ -25,6 +25,7 @@ from flask_app.services.opensearch import (
     _chunk_text,
     delete_by_nickname,
     delete_stale,
+    delete_urls,
     wipe_index,
     get_unvectorized,
 )
@@ -555,21 +556,105 @@ def test_wipe_index(mock_client):
     Input: mock_client fixture
     Output: None
     Details:
-        wipe_index sends a match_all delete-by-query and returns the
-        response containing a deleted count. The index is targeted.
-        No query filter restricts the deletion.
+        wipe_index counts the documents, deletes the whole index, then
+        recreates it from INDEX_BODY so the 2048-d knn mapping applies.
+        It must not fall back to delete-by-query, which leaves a stale mapping.
     """
-    mock_client.delete_by_query.return_value = {"deleted": 42, "failures": []}
+    mock_client.count.return_value = {"count": 42}
+    mock_client.indices.exists.return_value = False
+    mock_client.indices.create.return_value = {"acknowledged": True}
 
     result = wipe_index(client=mock_client)
 
-    call_args = mock_client.delete_by_query.call_args
-    body = call_args.kwargs.get("body") or call_args.args[1]
-    index_arg = call_args.kwargs.get("index") or call_args.args[0]
-    assert index_arg == INDEX_NAME
-    assert body["query"] == {"match_all": {}}
+    mock_client.indices.delete.assert_called_once_with(index=INDEX_NAME, ignore=[404])
+    mock_client.indices.create.assert_called_once()
+    create_kwargs = mock_client.indices.create.call_args.kwargs
+    assert create_kwargs["index"] == INDEX_NAME
+    assert create_kwargs["body"]["mappings"]["properties"]["embedding"]["dimension"] == EMBEDDING_DIM
     assert result["deleted"] == 42
-    assert result["failures"] == []
+    assert result["recreated"] is True
+    mock_client.delete_by_query.assert_not_called()
+
+
+def test_wipe_index_survives_count_failure(mock_client):
+    """
+    Input: count raises (index already missing)
+    Output: wipe still deletes and recreates; deleted count is 0
+    """
+    mock_client.count.side_effect = Exception("index missing")
+    mock_client.indices.exists.return_value = False
+    mock_client.indices.create.return_value = {"acknowledged": True}
+
+    result = wipe_index(client=mock_client)
+
+    mock_client.indices.delete.assert_called_once_with(index=INDEX_NAME, ignore=[404])
+    mock_client.indices.create.assert_called_once()
+    assert result["deleted"] == 0
+
+
+def test_index_body_maps_page_url_and_knn_dimension():
+    """
+    Input: INDEX_BODY mapping
+    Output: page_url is a keyword field and the knn dimension matches EMBEDDING_DIM
+    """
+    props = INDEX_BODY["mappings"]["properties"]
+    assert props["page_url"] == {"type": "keyword"}
+    assert props["embedding"] == {"type": "knn_vector", "dimension": EMBEDDING_DIM}
+
+
+def test_index_document_stores_page_url(mock_client):
+    """
+    Input: index_document with page_url set
+    Output: the indexed document carries page_url next to its own url
+    """
+    mock_client.mget.return_value = {"docs": [{"_id": "x", "found": False}]}
+    mock_client.bulk.return_value = {"items": [{"index": {"_id": "x"}}], "errors": False}
+
+    index_document(
+        url="http://host/img.png",
+        port=80,
+        title="Alt text",
+        crawled_at="2026-04-20T00:00:00",
+        service_nickname="svc",
+        content_type="image/*",
+        text="Alt text",
+        page_url="http://host/page",
+        client=mock_client,
+    )
+
+    bulk_body = mock_client.bulk.call_args.kwargs.get("body") or mock_client.bulk.call_args.args[0]
+    doc = bulk_body[1]
+    assert doc["url"] == "http://host/img.png"
+    assert doc["page_url"] == "http://host/page"
+    assert doc["content_type"] == "image/*"
+
+
+def test_vector_search_with_content_type_prefix(mock_client):
+    """
+    Input: vector_search(..., content_type_prefix="image/")
+    Output: the knn clause carries a prefix filter on content_type
+    """
+    mock_client.search.return_value = {"hits": {"hits": []}}
+
+    vector_search([0.1] * EMBEDDING_DIM, k=7, client=mock_client,
+                  content_type_prefix="image/")
+
+    body = mock_client.search.call_args.kwargs.get("body") or mock_client.search.call_args.args[0]
+    assert body["query"]["knn"]["filter"] == {"prefix": {"content_type": "image/"}}
+    assert body["query"]["knn"]["embedding"]["k"] == 7
+
+
+def test_vector_search_without_prefix_has_no_filter(mock_client):
+    """
+    Input: vector_search with no content_type_prefix
+    Output: no filter key in the knn clause
+    """
+    mock_client.search.return_value = {"hits": {"hits": []}}
+
+    vector_search([0.1] * EMBEDDING_DIM, k=3, client=mock_client)
+
+    body = mock_client.search.call_args.kwargs.get("body") or mock_client.search.call_args.args[0]
+    assert "filter" not in body["query"]["knn"]
 
 
 def test_delete_by_nickname(mock_client):
@@ -591,6 +676,36 @@ def test_delete_by_nickname(mock_client):
     assert body["query"]["term"]["service_nickname"] == "my-service"
     assert result["deleted"] == 3
     assert result["failures"] == []
+
+
+def test_delete_urls_uses_terms_filter(mock_client):
+    """
+    Input: mock_client fixture and one gone URL
+    Output: None
+    Details:
+        delete_urls scopes the deletion to the nickname and a terms clause on
+        url, so unchanged pages outside the list survive.
+    """
+    mock_client.delete_by_query.return_value = {"deleted": 1, "failures": []}
+
+    delete_urls("my-svc", ["http://gone/"], client=mock_client)
+
+    body = mock_client.delete_by_query.call_args.kwargs.get("body")
+    must = body["query"]["bool"]["must"]
+    assert {"term": {"service_nickname": "my-svc"}} in must
+    assert {"terms": {"url": ["http://gone/"]}} in must
+
+
+def test_delete_urls_empty_list_skips_request(mock_client):
+    """
+    Input: mock_client fixture and no URLs
+    Output: None
+
+    Details:
+        An empty deletion set must not issue a match-all delete.
+    """
+    assert delete_urls("my-svc", [], client=mock_client) is None
+    mock_client.delete_by_query.assert_not_called()
 
 
 def test_stale_removal(mock_client):
@@ -726,7 +841,7 @@ def test_index_document_gives_up_after_max_attempts_without_raising(mock_client)
             caller/log can see it was not written
     Details:
         One page's unrecoverable write failure must not abort the crawl of every
-        other page — matches _nutch_crawl's per-URL loop having no try/except
+        other page — matches _http_crawl's per-URL loop having no try/except
         around index_document.
     """
     mock_client.mget.return_value = {"docs": [{"_id": "a", "found": False}]}

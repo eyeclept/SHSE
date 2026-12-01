@@ -48,7 +48,7 @@
           <span style="font-size:12px; font-weight:500; color:var(--shse-text-muted);
                        display:block; margin-bottom:5px;">API base URL</span>
           <input type="text" name="llm_api_base" class="shse-input" style="width:100%;"
-                 placeholder="http://host:11434/v1"
+                 placeholder="http://host:4000/v1"
                  value="{{ llm_api_base }}">
           <span style="font-size:11px; color:var(--shse-text-faint); margin-top:3px; display:block;">
             Set via LLM_API_BASE env var. Restart container to apply.
@@ -58,14 +58,14 @@
           <span style="font-size:12px; font-weight:500; color:var(--shse-text-muted);
                        display:block; margin-bottom:5px;">Embedding model</span>
           <input type="text" name="llm_embed_model" class="shse-input" style="width:100%;"
-                 placeholder="nomic-embed-text"
+                 placeholder="qwen3-vl-embedding-2b"
                  value="{{ llm_embed_model }}">
         </label>
         <label style="display:block;">
           <span style="font-size:12px; font-weight:500; color:var(--shse-text-muted);
                        display:block; margin-bottom:5px;">Generative model</span>
           <input type="text" name="llm_gen_model" class="shse-input" style="width:100%;"
-                 placeholder="granite4.1:8b"
+                 placeholder="lfm3-1.7b"
                  value="{{ llm_gen_model }}">
           <span style="font-size:11px; color:var(--shse-text-faint); margin-top:3px; display:block;">
             AI summary. Validated against LLM API on save.
@@ -75,7 +75,7 @@
           <span style="font-size:12px; font-weight:500; color:var(--shse-text-muted);
                        display:block; margin-bottom:5px;">Suggested searches model</span>
           <input type="text" name="llm_rewrite_model" class="shse-input" style="width:100%;"
-                 placeholder="granite4.1:3b"
+                 placeholder="lfm3-1.7b"
                  value="{{ llm_rewrite_model }}">
           <span style="font-size:11px; color:var(--shse-text-faint); margin-top:3px; display:block;">
             Suggested searches &amp; query rewriting. Lighter model.

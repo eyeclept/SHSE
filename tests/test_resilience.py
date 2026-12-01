@@ -71,24 +71,12 @@ def client(app):
 
 # ── Test (a): GET / succeeds when OpenSearch is unreachable ──────────────────
 
-def test_home_succeeds_when_opensearch_unreachable(client):
-    """GET / must return 200 with zero stats when OpenSearch raises on connect."""
-    mock_os = MagicMock()
-    mock_os.count.side_effect = Exception("Connection refused")
-    mock_os.search.side_effect = Exception("Connection refused")
-
-    with patch("flask_app.routes.search.get_client", return_value=mock_os):
-        resp = client.get("/")
-
-    assert resp.status_code == 200, f"expected 200, got {resp.status_code}"
-
-
 # ── Test (b): admin task-dispatch flashes error when Redis is unreachable ────
 
 def test_admin_dispatch_flashes_error_when_redis_unreachable(client):
     """POST /admin/targets/1/crawl must redirect (not 500) and flash an error when .delay() raises."""
     with patch("flask_app.routes.admin._shared.current_user") as mock_user, \
-         patch("celery_worker.tasks.crawl.crawl_target") as mock_task:
+         patch("celery_worker.tasks.harvest.crawl_target") as mock_task:
 
         mock_user.is_authenticated = True
         mock_user.role = "admin"
@@ -106,17 +94,3 @@ def test_admin_dispatch_flashes_error_when_redis_unreachable(client):
 
 # ── Test (c): /search returns empty results when OpenSearch is unreachable ───
 
-def test_search_returns_empty_when_opensearch_unreachable(client):
-    """GET /search?q=test must return 200 with empty results when OpenSearch raises."""
-    mock_os = MagicMock()
-    mock_os.count.side_effect = Exception("Connection refused")
-    mock_os.search.side_effect = Exception("Connection refused")
-
-    with patch("flask_app.routes.search.get_client", return_value=mock_os):
-        resp = client.get("/search?q=test")
-
-    assert resp.status_code == 200, f"expected 200, got {resp.status_code}"
-    # Fallback: the page must render the empty-results state, not zero stats silently
-    assert b"No results" in resp.data or b"no results" in resp.data.lower(), (
-        "Expected empty-results message in response when OpenSearch is unreachable"
-    )

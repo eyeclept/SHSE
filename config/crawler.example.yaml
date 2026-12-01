@@ -3,8 +3,8 @@
 # on the next request (no container restart required).
 # settings:
 #   llm:
-#     embed_model: nomic-embed-text
-#     gen_model: granite3.3:latest
+#     embed_model: qwen3-vl-embedding-2b
+#     gen_model: lfm3-1.7b
 #     summary_template: |
 #       You are a search assistant for a private homelab index. Answer using
 #       ONLY the context provided. Rules: (1) no outside knowledge, (2) 2–4

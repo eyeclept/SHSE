@@ -9,10 +9,17 @@ Description:
 """
 # Imports
 from unittest.mock import MagicMock, patch
+import base64
 
 import pytest
 
-from flask_app.services.llm import get_embedding, generate_summary, rewrite_query
+from flask_app.services.llm import (
+    get_embedding,
+    get_image_embedding,
+    get_image_embedding_from_url,
+    generate_summary,
+    rewrite_query,
+)
 
 # Globals
 
@@ -66,11 +73,11 @@ def test_embedding_returns_vector():
     Details:
         get_embedding returns a float list of the expected dimension.
     """
-    vector = [0.1] * 768
+    vector = [0.1] * 2048
     session = _mock_session({"data": [{"embedding": vector}]})
     result = get_embedding("test text", session=session)
     assert isinstance(result, list)
-    assert len(result) == 768
+    assert len(result) == 2048
     assert result[0] == pytest.approx(0.1)
 
 
@@ -108,6 +115,157 @@ def test_embedding_returns_none_on_error_field():
     session = _mock_session({"error": {"message": "model not found"}})
     result = get_embedding("test text", session=session)
     assert result is None
+
+
+def test_image_embedding_returns_vector():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding returns a 2048-float vector and posts a Data URI.
+    """
+    vector = [0.1] * 2048
+    image_bytes = b"\x89PNG\r\n\x1a\n"
+    session = _mock_session({"data": [{"embedding": vector}]})
+    result = get_image_embedding(image_bytes, "image/png", session=session)
+    assert isinstance(result, list)
+    assert len(result) == 2048
+    assert result[0] == pytest.approx(0.1)
+    expected = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
+    assert session.post.call_args.kwargs["json"]["input"] == expected
+
+
+def test_image_embedding_returns_none_on_connection_error():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding returns None when the endpoint is unreachable.
+    """
+    session = _mock_session({}, raise_exc=ConnectionError("refused"))
+    result = get_image_embedding(b"png", "image/png", session=session)
+    assert result is None
+
+
+def test_image_embedding_returns_none_on_http_error():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding returns None when the server returns HTTP 500.
+    """
+    session = _mock_session({}, status_code=500)
+    result = get_image_embedding(b"png", "image/png", session=session)
+    assert result is None
+
+
+def test_image_embedding_returns_none_on_error_field():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding returns None when the body has an error field.
+    """
+    session = _mock_session({"error": {"message": "model not found"}})
+    result = get_image_embedding(b"png", "image/png", session=session)
+    assert result is None
+
+
+def test_image_embedding_returns_none_for_empty_bytes():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding returns None for empty bytes and does not POST.
+    """
+    session = _mock_session({"data": [{"embedding": [0.1] * 2048}]})
+    result = get_image_embedding(b"", "image/png", session=session)
+    assert result is None
+    session.post.assert_not_called()
+
+
+def test_image_embedding_from_url_gets_then_posts():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding_from_url GETs the URL then POSTs the embedding.
+    """
+    vector = [0.1] * 2048
+    image_bytes = b"\x89PNG\r\n\x1a\n"
+    image_url = "http://example.test/a.png"
+    session = _mock_session({"data": [{"embedding": vector}]})
+    get_resp = MagicMock()
+    get_resp.status_code = 200
+    get_resp.raise_for_status.return_value = None
+    get_resp.headers = {"Content-Type": "image/png"}
+    get_resp.content = image_bytes
+    session.get.return_value = get_resp
+    result = get_image_embedding_from_url(image_url, session=session)
+    assert isinstance(result, list)
+    assert len(result) == 2048
+    session.get.assert_called()
+    assert session.get.call_args.args[0] == image_url
+    session.post.assert_called()
+
+
+def test_image_embedding_from_url_skips_non_image_content_type():
+    """
+    Input: None
+    Output: None
+    Details:
+        Returns None for text/html and does not call the embeddings endpoint.
+    """
+    session = _mock_session({"data": [{"embedding": [0.1] * 2048}]})
+    get_resp = MagicMock()
+    get_resp.status_code = 200
+    get_resp.raise_for_status.return_value = None
+    get_resp.headers = {"Content-Type": "text/html"}
+    get_resp.content = b"<html></html>"
+    session.get.return_value = get_resp
+    result = get_image_embedding_from_url(
+        "http://example.test/page", session=session
+    )
+    assert result is None
+    session.post.assert_not_called()
+
+
+def test_image_embedding_from_url_returns_none_when_get_raises():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding_from_url returns None when GET raises.
+    """
+    session = _mock_session({"data": [{"embedding": [0.1] * 2048}]})
+    session.get.side_effect = ConnectionError("refused")
+    result = get_image_embedding_from_url(
+        "http://example.test/a.png", session=session
+    )
+    assert result is None
+    session.post.assert_not_called()
+
+
+def test_image_embedding_from_url_returns_none_when_content_empty():
+    """
+    Input: None
+    Output: None
+    Details:
+        get_image_embedding_from_url returns None when the GET body is empty.
+    """
+    session = _mock_session({"data": [{"embedding": [0.1] * 2048}]})
+    get_resp = MagicMock()
+    get_resp.status_code = 200
+    get_resp.raise_for_status.return_value = None
+    get_resp.headers = {"Content-Type": "image/png"}
+    get_resp.content = b""
+    session.get.return_value = get_resp
+    result = get_image_embedding_from_url(
+        "http://example.test/a.png", session=session
+    )
+    assert result is None
+    session.post.assert_not_called()
+
 
 
 def test_summary_returns_string():
@@ -346,7 +504,7 @@ def test_get_embedding_retries_once_on_429_then_succeeds():
         a 429 with Retry-After means "GPU busy, retry me", distinct from a
         connection failure — must not be treated identically to a dead host.
     """
-    vector = [0.2] * 768
+    vector = [0.2] * 2048
     busy = _resp(429, headers={"Retry-After": "0.01"})
     ok = _resp(200, json_body={"data": [{"embedding": vector}]})
     session = MagicMock()

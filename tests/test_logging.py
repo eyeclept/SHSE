@@ -130,7 +130,10 @@ def test_api_stats_logs_warning_on_opensearch_failure(client):
         with _TC.assertLogs("flask_app.routes.api", level="WARNING") as cm:
             resp = client.get("/api/stats")
     assert resp.status_code == 200
-    assert resp.get_json()["docs"] == 0
+    body = resp.get_json()
+    assert body["docs"] == 0
+    assert body["services"] == 0
+    assert body["last_crawl"] is None
     assert any("stats" in msg.lower() or "OpenSearch" in msg for msg in cm.output)
 
 

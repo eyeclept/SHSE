@@ -106,9 +106,7 @@ services:
       - MARIADB_HOST=mariadb
       - REDIS_HOST=redis
       - OPENSEARCH_HOST=opensearch
-      - NUTCH_HOST=nutch
-      - NUTCH_PORT=8081
-      - LLM_API_BASE=http://host.docker.internal:11434/v1
+      - LLM_API_BASE=http://host.docker.internal:4000/v1
       - STARDICT_DICT_PATH=/app/dicts
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -130,47 +128,24 @@ services:
       opensearch:
         condition: service_started
 
-  celery_beat:
+  huey:
     build:
       context: .
-      dockerfile: Dockerfile.celery
-    container_name: celery_beat
-    restart: unless-stopped
-    command: ["python", "-m", "celery", "-A", "celery_worker.app.celery", "beat", "--loglevel=info"]
-    env_file: .env
-    environment:
-      - MARIADB_HOST=mariadb
-      - REDIS_HOST=redis
-      - OPENSEARCH_HOST=opensearch
-      - NUTCH_HOST=nutch
-      - NUTCH_PORT=8081
-      - LLM_API_BASE=http://host.docker.internal:11434/v1
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      redis:
-        condition: service_started
-      mariadb:
-        condition: service_started
-      opensearch:
-        condition: service_started
-
-  celery_worker:
-    build:
-      context: .
-      dockerfile: Dockerfile.celery
-    container_name: celery_worker
+      dockerfile: Dockerfile.huey
+    container_name: huey
     restart: unless-stopped
     env_file: .env
     environment:
       - MARIADB_HOST=mariadb
       - REDIS_HOST=redis
       - OPENSEARCH_HOST=opensearch
-      - NUTCH_HOST=nutch
-      - NUTCH_PORT=8081
-      - LLM_API_BASE=http://host.docker.internal:11434/v1
+      - LLM_API_BASE=http://host.docker.internal:4000/v1
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      - ./config.ini:/app/config.ini:ro
+      - ./logs:/app/logs
+      - ./data:/app/data
     depends_on:
       redis:
         condition: service_started
@@ -218,6 +193,9 @@ services:
       retries: 5
       start_period: 20s
 
+  # Retired: the MCP process is replaced by skills/shse-search/SKILL.md.
+  # The service stays behind the opt-in "mcp" profile for reference only.
+  # Do not start it; the live container should be stopped.
   mcp_server:
     build:
       context: .
@@ -241,29 +219,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
-    depends_on:
-      opensearch:
-        condition: service_healthy
-
-  nutch:
-    # Pinned to the last build that ships the REST server (startserver).
-    # apache/nutch:latest after 2026-05-03 dropped the REST module from
-    # the ant runtime build. Do not change this to :latest.
-    # docker compose pull would overwrite it with a broken image.
-    image: apache/nutch@sha256:f6d1e4e7e9e7259bf3ce1435640d4b908494e9204321ac7fccbfd578bee9343b
-    container_name: nutch
-    restart: unless-stopped
-    command: ["/bin/sh", "-c", "/root/nutch_source/runtime/local/bin/nutch startserver -host 0.0.0.0 -port 8081"]
-    volumes:
-      - ./data/nutch:/nutch_data
-    ports:
-      - "8081:8081"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/admin/ > /dev/null || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
     depends_on:
       opensearch:
         condition: service_healthy

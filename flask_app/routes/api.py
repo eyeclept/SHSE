@@ -29,12 +29,24 @@ from flask import Blueprint, abort, jsonify, render_template, request, session
 from flask_login import current_user, login_user
 
 from flask_app import db
-from flask_app.services.opensearch import get_client
+from flask_app.services.index_backend import get_backend
 from flask_app.services.search import preprocess_query, execute_bm25, semantic_results
 
 # Globals
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 logger = logging.getLogger(__name__)
+
+
+def get_client():
+    """
+    Input: None
+    Output: index client for the configured search backend
+    Details:
+        Resolves Config.SEARCH_BACKEND on each call, so a backend swap is
+        one config key. Request handlers and tests share this accessor.
+    """
+    return get_backend().get_client()
+
 
 _INDEX_NAME          = "shse_pages"
 _PAGE_SIZE           = 10
@@ -308,14 +320,48 @@ def semantic_vector():
     q = request.args.get("q", "").strip()
     if not q:
         return ""
-    cached = _cache_get("vector", q)
+    cached = _cache_get("vector2", q)
     if cached:
         return cached
     from flask_app.services.search import get_vector_hits_cached
     vector_hits, embedding_up = get_vector_hits_cached(q)
     html = render_template("_semantic_vector.html", vector_hits=vector_hits,
                            show_bm25_warning=not embedding_up)
-    _cache_set("vector", q, html)
+    _cache_set("vector2", q, html)
+    return html
+
+
+@api_bp.route("/semantic/images")
+def semantic_images():
+    """
+    Input:  q (query string)
+    Output: HTML fragment with vector-matched image documents
+    Details:
+        Reverse of the BM25 column: embeds the query text and searches image
+        documents only. Runs after the page renders, so a slow or absent
+        embedding gateway leaves the keyword results usable. Cached 1 hour.
+    """
+    q = request.args.get("q", "").strip()
+    if not q:
+        return ""
+    cached = _cache_get("images2", q)
+    if cached:
+        return cached
+    from flask_app.services.llm import get_embedding
+    embedding = get_embedding(q)
+    rows = []
+    if embedding is not None:
+        try:
+            hits = get_backend().vector_search(
+                embedding, k=12, client=get_client(), content_type_prefix="image/",
+            )
+            from flask_app.routes.search import _map_image_hits
+            rows = _map_image_hits(hits)
+        except Exception:
+            logger.warning("semantic_images: vector search failed", exc_info=True)
+    html = render_template("_semantic_images.html", rows=rows,
+                           embedding_up=embedding is not None)
+    _cache_set("images2", q, html)
     return html
 
 
@@ -374,7 +420,7 @@ def semantic_chips():
     return html
 
 
-    # NOTE: Crawl-job logs (status, message, Celery traceback) are served only by the
+    # NOTE: Crawl-job logs (status, message) are served only by the
     # admin-gated route admin.job_logs (/admin/jobs/<id>/logs, @admin_required).
     # An unauthenticated duplicate used to live here and leaked tracebacks.
     # Those tracebacks often include internal URLs, hostnames, and filesystem paths.
@@ -557,8 +603,8 @@ def v1_trigger_crawl(target_id):
     if t is None:
         return jsonify({"error": "target not found"}), 404
     try:
-        from celery_worker.tasks.crawl import crawl_target as celery_crawl
-        result  = celery_crawl.delay(target_id)
+        from celery_worker.tasks.harvest import crawl_target as huey_crawl
+        result  = huey_crawl.delay(target_id)
         task_id = result.id if result is not None else None
     except Exception:
         logger.warning("v1_trigger_crawl: task dispatch failed target_id=%s",
@@ -654,29 +700,27 @@ def v1_search():
         return jsonify({"ok": True, "hits": [], "total": 0, "took_ms": 0}), 200
 
     try:
-        from flask_app.services.search import bm25_body
-        client = get_client()
+        from flask_app.services.search import execute_bm25
         page   = max(1, int(request.args.get("page",  1)))
         limit  = min(50, max(1, int(request.args.get("limit", 10))))
-        body   = bm25_body(q, page=page, page_size=limit)
-        t0     = time.monotonic()
-        resp   = client.search(index=_INDEX_NAME, body=body)
-        took   = int((time.monotonic() - t0) * 1000)
-        total  = resp["hits"]["total"]["value"]
+        took_ms, total, _pages, raw_hits, _sources = execute_bm25(
+            q, page, page_size=limit,
+        )
         hits   = [
             {
                 "id":      h["_id"],
-                "score":   round(h.get("_score", 0.0), 3),
+                "score":   round(h.get("_score", 0.0) or 0.0, 3),
                 "url":     h["_source"].get("url", ""),
                 "title":   h["_source"].get("title") or h["_source"].get("url", ""),
                 "service": h["_source"].get("service_nickname", ""),
                 "snippet": h["_source"].get("text", "")[:300],
             }
-            for h in resp["hits"]["hits"]
+            for h in raw_hits
         ]
+        took = took_ms
     except Exception as _exc:
         _exc_str = str(_exc).lower()
-        if "index_not_found" in _exc_str or "no such index" in _exc_str:
+        if "index_not_found" in _exc_str or "no such index" in _exc_str or "not found" in _exc_str:
             logger.warning("v1_search: index does not exist yet q=%r", q)
             return jsonify({"ok": True, "hits": [], "total": 0, "took_ms": 0}), 200
         logger.exception("v1_search: query failed q=%r", q)
